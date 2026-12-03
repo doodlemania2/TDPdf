@@ -151,29 +151,22 @@ GROUP BY ts, version, cnt`,
     severity: 'warning',
     evalWindow: '1h0m0s',
     frequency: '1h0m0s',
-    target: 23, // provisional: fires at 24h+ of silence (op Above 23)
+    target: 71, // provisional: fires at 72h+ of fleet-wide silence (op Above 71)
     intent:
-      'a machine that emitted telemetry in the last 7 days has not emitted anything in the ' +
-      'last 24 hours',
+      'no machine has emitted any telemetry for 72+ hours, looking back 30 days',
     description:
-      'A previously-active machine has gone silent for 24+ hours. Catches broken telemetry as ' +
-      'well as a broken install — either way, nobody is watching that machine right now.',
+      'The whole fleet has been silent for 72+ hours, which points at broken telemetry ' +
+      '(collector, policy, endpoint) rather than at one unused machine. TDPdf is a desktop app ' +
+      'that only emits while someone uses it, so a single quiet host is normal and is NOT ' +
+      'alerted on; 72h also rides out a long weekend. One alert for the fleet, not one per host.',
     query: `SELECT
   ${TS},
-  host,
-  dateDiff('hour', fromUnixTimestamp64Nano(toInt64(last_seen)), now()) AS value
-FROM (
-  SELECT
-    ${res('host.name')} AS host,
-    max(timestamp) AS last_seen
-  FROM ${LOGS}
-  WHERE timestamp >= {{.end_timestamp_nano}} - ${7 * DAY_NS}
-    AND timestamp <= {{.end_timestamp_nano}}
-    AND ${SCOPE}
-    AND ${res('host.name')} != ''
-  GROUP BY host
-)
-GROUP BY ts, host, last_seen`,
+  dateDiff('hour', fromUnixTimestamp64Nano(toInt64(max(timestamp))), now()) AS value
+FROM ${LOGS}
+WHERE timestamp >= {{.end_timestamp_nano}} - ${30 * DAY_NS}
+  AND timestamp <= {{.end_timestamp_nano}}
+  AND ${SCOPE}
+GROUP BY ts`,
   },
   {
     name: 'TDPdf - File Save Failures',
