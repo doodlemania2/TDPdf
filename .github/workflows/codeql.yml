@@ -34,7 +34,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (csharp)
-    runs-on: tdpdf-pr
+    runs-on: ubuntu-latest
     # Dependabot PRs stay as notices and never start CI; the `run-ci` label opts one in.
     if: >-
       github.event.pull_request.user.login != 'dependabot[bot]' ||

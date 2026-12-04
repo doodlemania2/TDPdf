@@ -5,7 +5,7 @@ name: release
 # to a GitHub Release, updates the Microsoft Store listing, and tells the private
 # doodlemania2/tdpdf-fleet repo to deploy it to Intune.
 #
-# The runner is LINUX (self-hosted ARC, label `tdpdf`), which is why it signs
+# The runner is LINUX (GitHub-hosted ubuntu-latest), which is why it signs
 # with Jsign rather than signtool.exe. It only runs on tag pushes and
 # workflow_dispatch, never on pull_request, so outside code never reaches it.
 #
@@ -43,7 +43,7 @@ jobs:
   release:
     # A tag push needs the permission to push the tag; a manual run is limited to the repo owner.
     if: github.event_name == 'push' || github.actor == github.repository_owner
-    runs-on: tdpdf
+    runs-on: ubuntu-latest
     # The `secrets` context is NOT available in step-level `if:`, so presence is
     # resolved once here into plain env flags (job-level `env` may read secrets)
     # and the steps gate on those.
@@ -415,7 +415,7 @@ jobs:
 
   notify-failure:
     name: Notify ntfy on failure
-    runs-on: tdpdf
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [release]
     if: failure()
