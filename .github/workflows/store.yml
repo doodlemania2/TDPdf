@@ -9,7 +9,7 @@ name: Publish a release to the Microsoft Store
 # release.yml does the same for a new tag when vars.MSSTORE_ENABLED is 'true'. Use this one
 # for a release that went out while the Store step was off, or to resubmit.
 #
-# workflow_dispatch only, so it runs on the self-hosted `tdpdf` runner: outside contributors
+# workflow_dispatch only, so it runs on a GitHub-hosted runner: outside contributors
 # cannot trigger it.
 
 on:
@@ -30,7 +30,7 @@ jobs:
   store:
     # Only the repo owner may start this (anyone with write access can press workflow_dispatch).
     if: github.actor == github.repository_owner
-    runs-on: tdpdf
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.tag }}

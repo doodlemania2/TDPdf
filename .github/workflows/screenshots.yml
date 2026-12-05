@@ -237,7 +237,7 @@ jobs:
   publish:
     needs: [capture, install-clean]
     if: always() && needs.capture.result != 'skipped' && !inputs.source
-    runs-on: tdpdf
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
