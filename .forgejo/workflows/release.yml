@@ -1,0 +1,501 @@
+name: release
+
+# Publishes a self-contained single-file Windows x64 build of TDPdf: signs the EXE (Azure
+# Artifact Signing), attaches it to a GitHub Release, updates the Microsoft Store listing, and
+# tells doodlemania2/tdpdf-fleet to deploy it to Intune.
+#
+# Two stages, because the Azure sign-in trusts only `ref:refs/heads/main` (the OIDC bridge's
+# allowlist is an exact match, and a tag ref cannot be federated):
+#   1. A pushed tag runs only the tiny `dispatch` job, which asks the Forgejo API to start this
+#      same workflow on main with the tag as an input. It also refuses a tag whose release
+#      already exists on GitHub.
+#   2. The workflow_dispatch run (ref main) does the real work. It checks out refs/tags/<tag>,
+#      so it builds and signs the tag's own commit, never main's tip.
+# A manual `workflow_dispatch` on main is the documented way to re-release a tag in place.
+#
+# Runner: tdp-linux (Linux), which is why it signs with Jsign rather than signtool.exe. Never
+# pull_request, so outside code never reaches it.
+#
+# Azure has no client secret. The release job has `enable-openid-connect: true`; each Azure
+# token comes from build/ci/azure-oidc-token.sh (Forgejo OIDC token -> oidc-mint bridge -> Entra
+# client assertion), minted fresh right before each exchange.
+#
+# Every optional stage is gated on its variable or secret being present, so the workflow
+# degrades to build-and-release (unsigned) rather than failing if one is missing or rotated out.
+# The GitHub release is the exception: it fails the run loudly when GH_RELEASES_WRITE is absent.
+#
+# Hardening: the tag is validated before anything else and reaches shell only through env; the
+# commit released must be reachable from origin/main; the tag must equal the csproj
+# AssemblyVersion; the PdfCore test harness must print ALL PASS before anything is signed or
+# published.
+#
+# Settings it reads (repo variables SIGN_CLIENT_ID, SIGN_TENANT_ID, MSSTORE_CLIENT_ID, MSSTORE_TENANT_ID,
+# MSSTORE_SELLER_ID, MSSTORE_PRODUCT_ID, MSSTORE_ENABLED; secrets FLEET_DISPATCH_TOKEN,
+# RELEASE_DISPATCH_TOKEN, GH_RELEASES_WRITE, NTFY_URL).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v3.0.0.0)"
+        required: true
+      skip_intune:
+        description: "Build and release, but do not tell tdpdf-fleet to deploy to Intune"
+        type: boolean
+        default: false
+      skip_store:
+        description: "Build and release, but do not update the Microsoft Store listing"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Test, build, sign and stage only: no GitHub release, Store, Intune or screenshots"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Stage 1: a tag push only hands over to a run on main. Nothing here signs or publishes.
+  dispatch:
+    if: github.event_name == 'push'
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.ref_name }}
+      # The job token if the API accepts it; otherwise the repo secret RELEASE_DISPATCH_TOKEN
+      # (a Forgejo token with write on this repo's Actions) must be set.
+      DISPATCH_TOKEN: ${{ secrets.RELEASE_DISPATCH_TOKEN || github.token }}
+      GH_RELEASES_WRITE: ${{ secrets.GH_RELEASES_WRITE }}
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    steps:
+      - name: Validate the tag
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){3}$ ]] || { echo "::error::Not a release tag (want vN.N.N.N): $TAG"; exit 1; }
+
+      # A plain tag push never replaces a published release: re-pushing or force-moving a tag
+      # would re-sign and --clobber assets people already downloaded and that tdpdf-fleet and
+      # the Store have verified. A manual workflow_dispatch is the deliberate way to re-release
+      # a tag in place, so only this tag-push path checks. A re-run of this job is exempt.
+      - name: Refuse to overwrite an existing release
+        if: github.run_attempt <= 1
+        run: |
+          set -euo pipefail
+          auth=()
+          [ -z "$GH_RELEASES_WRITE" ] || auth=(-H "Authorization: Bearer $GH_RELEASES_WRITE")
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "${auth[@]}" \
+            "https://api.github.com/repos/doodlemania2/TDPdf/releases/tags/$TAG")"
+          case "$code" in
+            404) echo "No GitHub release for $TAG yet." ;;
+            200) echo "::error::A release for $TAG already exists. Use workflow_dispatch to re-release a tag in place."; exit 1 ;;
+            *)   echo "::error::Could not check for an existing release (GitHub answered HTTP $code); not dispatching."; exit 1 ;;
+          esac
+
+      - name: Start the release on main
+        run: |
+          set -euo pipefail
+          [ -n "$DISPATCH_TOKEN" ] || { echo "::error::No token to start the release run. Set the repo secret RELEASE_DISPATCH_TOKEN."; exit 1; }
+          code="$(curl -sS -o resp.txt -w '%{http_code}' --max-time 30 -X POST \
+            -H "Authorization: token $DISPATCH_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"ref\":\"main\",\"inputs\":{\"tag\":\"$TAG\"}}" \
+            "$API/actions/workflows/release.yml/dispatches")"
+          if [ "${code:0:1}" != "2" ]; then
+            echo "::error::Forgejo refused the dispatch (HTTP $code): $(head -c 400 resp.txt). If this is a 401/403 the job token is not allowed to dispatch: set the repo secret RELEASE_DISPATCH_TOKEN."
+            exit 1
+          fi
+          echo "Dispatched release.yml on main for $TAG."
+
+  # Stage 2: the real run. Only from main (the Azure sign-in trusts nothing else).
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: tdp-linux
+    timeout-minutes: 60
+    enable-openid-connect: true
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      published: ${{ steps.ghrel.outcome }}
+    # The `secrets` context is NOT available in step-level `if:`, so presence is resolved once
+    # here into plain env flags (job-level `env` may read secrets and vars) and steps gate on those.
+    env:
+      HAS_AZSIGN: ${{ vars.SIGN_CLIENT_ID != '' && vars.SIGN_TENANT_ID != '' }}
+      HAS_FLEET:  ${{ secrets.FLEET_DISPATCH_TOKEN != '' }}
+      # vars.MSSTORE_ENABLED stays unset until the first, hand-made Store submission is
+      # published: while that one is in certification, the API must not touch the product.
+      HAS_STORE:  ${{ vars.MSSTORE_CLIENT_ID != '' && vars.MSSTORE_PRODUCT_ID != '' && vars.MSSTORE_ENABLED == 'true' }}
+      DRY_RUN:    ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+    steps:
+      # The tag is the only attacker-influenced value here (a workflow_dispatch input). It is
+      # read through env, never interpolated into a script, and validated before it is exported.
+      - name: Resolve and validate tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$INPUT_TAG"
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){3}$ ]] || { echo "::error::Not a release tag (want vN.N.N.N): $TAG"; exit 1; }
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      # Always the tag's own commit, never the dispatch ref (main), so a re-run cannot build and
+      # sign main's tip under a release tag's name. Full history so the on-main check can see
+      # origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.name }}
+          fetch-depth: 0
+
+      - name: Require the tagged commit to be on main
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main || {
+            echo "::error::$TAG ($SHA) is not reachable from origin/main. Releases are cut from main only; merge first, then tag."
+            exit 1
+          }
+          echo "$TAG -> $SHA is on main"
+
+      # The release version comes from the csproj, not the tag, and must equal the tag:
+      # tdpdf-fleet refuses to deploy a binary whose file version does not match it.
+      - name: Read project version
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(grep -oPm1 '(?<=<AssemblyVersion>)[^<]+' TDPdf.csproj || true)
+          [ -n "$V" ] || { echo "::error::Could not read <AssemblyVersion> from TDPdf.csproj"; exit 1; }
+          [[ "$V" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "::error::Unexpected <AssemblyVersion> '$V'"; exit 1; }
+          [ "v$V" = "$TAG" ] || { echo "::error::Tag $TAG does not match <AssemblyVersion> v$V in TDPdf.csproj. Bump the csproj (and changelog/notes) or fix the tag."; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Project version: $V"
+
+      # The ImageSharp community licence (third_party/PdfSharpCore/sixlabors.lic) is a single
+      # line of ';'-separated fields including ExpiryDateUtc=. When it lapses, Release builds
+      # of PdfSharpCore fail, so warn well before that.
+      - name: Check ImageSharp licence expiry
+        run: |
+          EXP="$(grep -oPm1 '(?<=ExpiryDateUtc=)[0-9]{4}-[0-9]{2}-[0-9]{2}' third_party/PdfSharpCore/sixlabors.lic || true)"
+          if [ -z "$EXP" ]; then echo "::warning::Could not read ExpiryDateUtc from third_party/PdfSharpCore/sixlabors.lic"; exit 0; fi
+          DAYS=$(( ( $(date -u -d "$EXP" +%s) - $(date -u +%s) ) / 86400 ))
+          echo "Six Labors licence expires $EXP ($DAYS days)"
+          if [ "$DAYS" -le 60 ]; then
+            echo "::warning::The Six Labors ImageSharp licence expires $EXP ($DAYS days). Renew it at licensing.sixlabors.com and replace third_party/PdfSharpCore/sixlabors.lic."
+          fi
+
+      # Guards the release-notes omission that has historically been the only reason tagged
+      # builds fail: caught here with a clear message rather than 10 minutes later.
+      - name: Check release notes exist
+        run: |
+          NOTES=".github/release-notes/${TAG}.md"
+          [ -f "$NOTES" ] || { echo "::error::Missing $NOTES. release.yml passes it to --notes-file. Commit it and re-tag."; exit 1; }
+          echo "Found $NOTES"
+
+      # Pinning the SDK here keeps the workflow self-sufficient whatever the runner image
+      # carries. DOTNET_INSTALL_DIR: an unprivileged runner cannot write /usr/share/dotnet, and
+      # setup-dotnet then reports success while leaving the OLD SDK in place; RUNNER_TEMP avoids it.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      # The PdfCore harness is the only test suite. It runs here, before anything is signed or
+      # published, and must both exit 0 and print ALL PASS (a run that matched nothing would
+      # exit 0 too). Its font resolver (tests/PdfCore/Program.cs) needs DejaVu or Liberation on
+      # Linux, so install DejaVu if neither is present. Native PDFium comes from the
+      # bblanchon.PDFium.Linux package.
+      - name: Test (PdfCore harness)
+        run: |
+          set -euo pipefail
+          if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; else SUDO=; fi
+          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ] && [ ! -f /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf ]; then
+            $SUDO apt-get update -qq
+            $SUDO apt-get install -y -qq fonts-dejavu-core
+          fi
+          dotnet run --project tests/PdfCore/PdfCore.Tests.csproj -c Release 2>&1 | tee test-output.txt
+          grep -q "ALL PASS" test-output.txt || { echo "::error::Test harness did not print ALL PASS"; exit 1; }
+
+      - name: Publish (Release, win-x64, single-file, self-contained)
+        run: |
+          dotnet publish TDPdf.csproj \
+            -c Release \
+            -r win-x64 \
+            --self-contained true \
+            -p:EnableWindowsTargeting=true \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -o publish
+
+      # Azure Artifact Signing (formerly Trusted Signing). Microsoft's documented path is
+      # signtool.exe plus a Windows-only dlib; Jsign reaches the same REST endpoint from any
+      # JVM: the file's digest goes to Azure, Microsoft's HSMs sign it, and only the signature
+      # comes back. No private key exists on the runner, in a secret, or anywhere we could leak one.
+      #
+      # This is the signature the Microsoft Store requires (it chains to a CA in the Microsoft
+      # Trusted Root Program). The Store step and the fleet dispatch are both gated on
+      # `steps.sign`, so an unsigned build reaches neither.
+      - name: Sign (Azure Artifact Signing)
+        id: sign
+        if: env.HAS_AZSIGN == 'true'
+        env:
+          # Not secrets. RBAC on the certificate profile is what protects signing, not the
+          # names. The endpoint is region-specific (eus = East US, where the account lives);
+          # Artifact Signing resources cannot be migrated across region, subscription or tenant.
+          AZSIGN_ENDPOINT: https://eus.codesigning.azure.net
+          AZSIGN_ALIAS: tdp/TDPCertProfile
+          SIGN_TENANT_ID: ${{ vars.SIGN_TENANT_ID }}
+          SIGN_CLIENT_ID: ${{ vars.SIGN_CLIENT_ID }}
+          JSIGN_VERSION: '7.5'
+          JSIGN_SHA256: 602a51c3545a6dc4fb99bd2ea7152b26d1345916d0c93ddfbd5936cb735af91c
+        run: |
+          set -euo pipefail
+          if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; else SUDO=; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq default-jre-headless
+          curl -fsSL -o /tmp/jsign.jar \
+            "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
+          # Pinned by digest. This jar is handed our signing token, so "whatever the latest
+          # release happens to be" is not an acceptable supply chain for it.
+          echo "${JSIGN_SHA256}  /tmp/jsign.jar" | sha256sum -c - || {
+            echo "::error::jsign-${JSIGN_VERSION}.jar does not match its pinned SHA-256. Refusing to run it."
+            exit 1
+          }
+          # Jsign 7.5 does not acquire a token itself for TRUSTEDSIGNING ("storepass option must
+          # specify the Azure API access token"), so trade the job's OIDC identity for one here and
+          # hand Jsign `--storepass env:AZSIGN_TOKEN`, which keeps the token off the command line
+          # and out of `ps`. It lives about an hour, far longer than one signature takes.
+          AZSIGN_TOKEN="$(build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://codesigning.azure.net/.default)"
+          : "${AZSIGN_TOKEN:?could not get an Artifact Signing token for SIGN_CLIENT_ID}"
+          echo "::add-mask::$AZSIGN_TOKEN"
+          export AZSIGN_TOKEN
+          # No --tsaurl: Jsign's TRUSTEDSIGNING keystore timestamps against Microsoft's own TSA
+          # by default, and it must: the certificates the service issues live three days, so an
+          # untimestamped signature would expire before most people had downloaded the release.
+          java -jar /tmp/jsign.jar \
+            --storetype TRUSTEDSIGNING \
+            --keystore "$AZSIGN_ENDPOINT" \
+            --alias "$AZSIGN_ALIAS" \
+            --storepass env:AZSIGN_TOKEN \
+            --alg SHA-256 \
+            --name "TDPdf" \
+            --url "https://thedoodleproject.com/tdpdf" \
+            publish/TDPdf.exe
+          $SUDO apt-get install -y -qq osslsigncode
+          # Informational only. Ubuntu's CA bundle does not carry the Microsoft code-signing
+          # roots, so a chain failure here says nothing about how Windows will see the file.
+          osslsigncode verify -in publish/TDPdf.exe || \
+            echo "::warning::Signature present; chain not verifiable on a Linux CA bundle, which does not carry the Microsoft Trusted Root Program roots. Verify on Windows."
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Warn if unsigned
+        if: env.HAS_AZSIGN != 'true'
+        run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. Shipping an UNSIGNED exe."
+
+      - name: Stage release assets
+        id: asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp publish/TDPdf.exe "dist/TDPdf-${TAG}-win-x64.exe"
+          # GPLv3 corresponding-source zip, produced by the BundleSource target.
+          cp publish/*-src.zip dist/ 2>/dev/null || echo "::warning::No source zip found. Check the BundleSource target."
+          # Third-party notices. Also embedded in the exe (Help > Third-Party Licenses), but BSD-3
+          # asks for reproduction "in the documentation or other materials provided with the
+          # distribution", and a Release page is the only documentation a binary-only download has.
+          cp THIRD-PARTY-NOTICES.md dist/ || { echo "::error::THIRD-PARTY-NOTICES.md missing. Regenerate with build/generate-third-party-notices.ps1"; exit 1; }
+          ( cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt )
+          ls -la dist
+
+      # GitHub Releases is the release channel (the download page, the Store fallback and
+      # tdpdf-fleet all read it). It needs GH_RELEASES_WRITE, a GitHub token with write on
+      # github.com/doodlemania2/TDPdf. When that is missing or rejected this step FAILS, loudly,
+      # and the run is failed at the end; it is never skipped silently. The Store step still
+      # runs (it uses the Azure blob, not GitHub), but the fleet dispatch waits for this step.
+      - name: Create / update GitHub release
+        id: ghrel
+        if: env.DRY_RUN != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_RELEASES_WRITE }}
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "::error::GH_RELEASES_WRITE is not set. The GitHub release for $TAG was NOT published. Set the secret (a GitHub token with write on doodlemania2/TDPdf) and re-run this workflow."; exit 1; }
+          command -v gh >/dev/null || { echo "::error::The gh CLI is not installed on this runner."; exit 1; }
+          if ! gh release view "$TAG" --repo doodlemania2/TDPdf >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo doodlemania2/TDPdf \
+              --title "TDPdf $TAG" \
+              --notes-file ".github/release-notes/${TAG}.md" \
+              --target "$SHA"
+          fi
+          gh release upload "$TAG" dist/* --repo doodlemania2/TDPdf --clobber
+
+      # Points the Microsoft Store listing at the release asset just published.
+      #
+      # TDPdf is listed as an "EXE or MSI app", not MSIX: the Store holds a URL to our own
+      # installer rather than a package, which keeps the single-file exe, the self-installer,
+      # this Linux runner and the Intune channel exactly as they are. The trade is that the
+      # Store does NOT re-sign our binary, so the exe must already carry a publicly-trusted signature.
+      #
+      # It cannot be the GitHub release asset: Partner Center refuses any URL that redirects
+      # ("Provide a download URL without redirection"), and GitHub assets always 302 to a
+      # short-lived signed URL. So the signed exe is first copied to a public-read blob, which
+      # answers 200 directly:
+      #   https://tdpdfreleases.blob.core.windows.net/releases/<tag>/TDPdf-<tag>-win-x64.exe
+      # Storage account `tdpdfreleases` (RG `personal`) has shared-key access disabled; the SIGN_*
+      # identity holds Storage Blob Data Contributor on the `releases` container only.
+      #
+      # Skipped entirely for an unsigned build: submitting one would be rejected at certification.
+      - name: Copy the installer to a direct-download URL for the Store
+        id: storeurl
+        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true'
+        env:
+          SIGN_TENANT_ID: ${{ vars.SIGN_TENANT_ID }}
+          SIGN_CLIENT_ID: ${{ vars.SIGN_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          FILE="dist/TDPdf-${TAG}-win-x64.exe"
+          URL="https://tdpdfreleases.blob.core.windows.net/releases/${TAG}/TDPdf-${TAG}-win-x64.exe"
+          TOKEN="$(build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
+          : "${TOKEN:?could not get a storage token for SIGN_CLIENT_ID}"
+          echo "::add-mask::$TOKEN"
+          # One Put Blob (allowed up to 5000 MiB on this API version). A re-run overwrites the
+          # blob, matching how it replaces the GitHub release assets.
+          curl -sSf --max-time 600 -X PUT "$URL" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "x-ms-version: 2023-11-03" \
+            -H "x-ms-blob-type: BlockBlob" \
+            -H "x-ms-blob-content-type: application/vnd.microsoft.portable-executable" \
+            --upload-file "$FILE" >/dev/null
+          # Prove it is what the Store will see: 200 with no redirect, and the same bytes.
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -I "$URL")"
+          [ "$code" = "200" ] || { echo "::error::$URL answered $code, not 200"; exit 1; }
+          want="$(sha256sum "$FILE" | cut -d' ' -f1)"
+          got="$(curl -sSf --max-time 600 "$URL" | sha256sum | cut -d' ' -f1)"
+          [ "$want" = "$got" ] || { echo "::error::blob bytes differ from the signed exe"; exit 1; }
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Update Microsoft Store listing
+        id: store
+        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true'
+        # The Store must never cost the fleet its update: the Store API answers 404 "No Product
+        # Found" for an EXE app until its first, hand-made submission has been published
+        # (Microsoft's documented prerequisite). A failure here is reported in the summary and the
+        # run goes on to the fleet dispatch.
+        continue-on-error: true
+        env:
+          # No client secret: publish-store.py mints its own assertion through the OIDC bridge
+          # (fresh, right before its Entra exchange). MSSTORE_CLIENT_SECRET still works if set.
+          MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          STORE_URL: ${{ steps.storeurl.outputs.url }}
+        # Repoints the existing package's installer URL, commits, waits for readiness, submits.
+        # Calls the Store submission API directly; see the script for why not the msstore CLI.
+        run: python3 build/store/publish-store.py "$STORE_URL"
+
+      - name: Note why the Store step was skipped
+        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed != 'true'
+        run: echo "::warning::Store submission skipped. This build is not signed by Azure Artifact Signing, and the Store requires a publicly-trusted signature for EXE/MSI listings."
+
+      # Intune deployment lives in the private repo doodlemania2/tdpdf-fleet. This starts its
+      # deploy.yml on main through the Forgejo API with the tag; it downloads the exe from the
+      # GitHub release, verifies hash, signature and version, and updates the Intune app. Its own
+      # schedule is the fallback. FLEET_DISPATCH_TOKEN is a Forgejo token with Actions write on
+      # tdpdf-fleet. Waits for the GitHub release, which is where the fleet reads the exe.
+      - name: Tell tdpdf-fleet to deploy
+        id: fleet
+        if: env.DRY_RUN != 'true' && env.HAS_FLEET == 'true' && github.event.inputs.skip_intune != 'true' && steps.sign.outputs.signed == 'true' && steps.ghrel.outcome == 'success'
+        env:
+          FLEET_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/doodlemania2/tdpdf-fleet
+        run: |
+          set -euo pipefail
+          code="$(curl -sS -o resp.txt -w '%{http_code}' --max-time 30 -X POST \
+            -H "Authorization: token $FLEET_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"ref\":\"main\",\"inputs\":{\"tag\":\"$TAG\"}}" \
+            "$API/actions/workflows/deploy.yml/dispatches")"
+          if [ "${code:0:1}" != "2" ]; then
+            echo "::error::Forgejo refused the tdpdf-fleet dispatch (HTTP $code): $(head -c 400 resp.txt)"
+            exit 1
+          fi
+          echo "Dispatched deploy.yml on tdpdf-fleet for $TAG."
+
+      - name: Note why Intune was not dispatched
+        if: env.DRY_RUN != 'true' && env.HAS_FLEET == 'true' && github.event.inputs.skip_intune != 'true' && steps.fleet.outcome == 'skipped'
+        run: echo "::warning::tdpdf-fleet was not told to deploy. Either this build is not signed by Azure Artifact Signing (the fleet only deploys binaries whose signature validates against public roots) or the GitHub release was not published."
+
+      # The GitHub release step is continue-on-error so the Store and fleet decisions above
+      # still happen; this is where its failure turns the run red.
+      - name: Fail if the GitHub release was not published
+        if: env.DRY_RUN != 'true' && steps.ghrel.outcome == 'failure'
+        run: |
+          echo "::error::The GitHub release for $TAG was not published (see the 'Create / update GitHub release' step). Fix GH_RELEASES_WRITE and re-run."
+          exit 1
+
+      - name: Summary
+        if: always()
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          {
+            echo "### TDPdf ${TAG:-unknown}"
+            echo ""
+            echo "| Stage | Result |"
+            echo "|---|---|"
+            echo "| Version (from csproj) | ${VERSION:-n/a} |"
+            echo "| Signed | ${{ steps.sign.outputs.signed == 'true' && 'yes: Azure Artifact Signing (publicly trusted)' || 'NO: unsigned' }} |"
+            echo "| GitHub release | ${{ steps.ghrel.outcome == 'success' && 'published' || (steps.ghrel.outcome == 'failure' && 'FAILED: see the step log' || 'skipped') }} |"
+            echo "| Intune | ${{ steps.fleet.outcome == 'success' && 'dispatched to tdpdf-fleet' || 'not dispatched' }} |"
+            echo "| Store | ${{ steps.store.outcome == 'success' && 'submitted' || (steps.store.outcome == 'failure' && 'FAILED: see the Store step log; the release and Intune were not affected' || 'skipped') }} |"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # After a signed release is published, take the Store/site screenshots of it. Forgejo's
+  # workflow_run is not reliable, so release starts screenshots.yml itself through the API.
+  screenshots:
+    needs: [release]
+    if: needs.release.result == 'success' && needs.release.outputs.signed == 'true' && needs.release.outputs.published == 'success' && github.event.inputs.dry_run != 'true'
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    env:
+      TAG: ${{ inputs.tag }}
+      # A Forgejo token with Actions write on this repo. The fleet token is the fallback.
+      SHOTS_TOKEN: ${{ secrets.RELEASE_DISPATCH_TOKEN || secrets.FLEET_DISPATCH_TOKEN }}
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    steps:
+      - name: Start the screenshots run
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){3}$ ]] || { echo "::error::Not a release tag: $TAG"; exit 1; }
+          [ -n "$SHOTS_TOKEN" ] || { echo "::warning::No RELEASE_DISPATCH_TOKEN or FLEET_DISPATCH_TOKEN; screenshots not started. Run screenshots.yml by hand."; exit 0; }
+          code="$(curl -sS -o resp.txt -w '%{http_code}' --max-time 30 -X POST \
+            -H "Authorization: token $SHOTS_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"ref\":\"main\",\"inputs\":{\"tag\":\"$TAG\"}}" \
+            "$API/actions/workflows/screenshots.yml/dispatches")"
+          if [ "${code:0:1}" != "2" ]; then
+            echo "::error::Forgejo refused the screenshots dispatch (HTTP $code): $(head -c 400 resp.txt)"
+            exit 1
+          fi
+          echo "Dispatched screenshots.yml for $TAG."
+
+  notify-failure:
+    name: Notify ntfy on failure
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    needs: [dispatch, release, screenshots]
+    if: failure()
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .forgejo/actions
+      - uses: ./.forgejo/actions/ntfy-notify
+        with:
+          ntfy-url: ${{ secrets.NTFY_URL }}
+          title: TDPdf release FAILED
