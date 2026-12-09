@@ -9,8 +9,8 @@ name: Publish a release to the Microsoft Store
 # release.yml does the same for a new tag when vars.MSSTORE_ENABLED is 'true'. Use this one
 # for a release that went out while the Store step was off, or to resubmit.
 #
-# workflow_dispatch only, so it runs on a GitHub-hosted runner: outside contributors
-# cannot trigger it.
+# workflow_dispatch only, and only from main: the Azure sign-in (OIDC bridge, no client secret)
+# trusts nothing but `ref:refs/heads/main`. No pull_request trigger, so outside code never runs here.
 
 on:
   workflow_dispatch:
@@ -29,37 +29,38 @@ concurrency:
 jobs:
   store:
     # Only the repo owner may start this (anyone with write access can press workflow_dispatch).
-    if: github.actor == github.repository_owner
-    runs-on: ubuntu-latest
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: tdp-linux
     timeout-minutes: 30
+    enable-openid-connect: true
     env:
       TAG: ${{ inputs.tag }}
+      SIGN_TENANT_ID: ${{ vars.SIGN_TENANT_ID }}
+      SIGN_CLIENT_ID: ${{ vars.SIGN_CLIENT_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download and verify the release exe
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a release tag: $TAG"; exit 1; }
           NAME="TDPdf-${TAG}-win-x64.exe"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "$NAME" --pattern SHA256SUMS.txt
+          mkdir -p dist
+          # The release lives on the public GitHub repo, so no token is needed. -L follows the
+          # redirect GitHub answers with; the SHA-256 below is what makes the bytes trusted.
+          BASE="https://github.com/doodlemania2/TDPdf/releases/download/${TAG}"
+          curl -fsSL --max-time 600 -o "dist/$NAME" "$BASE/$NAME"
+          curl -fsSL --max-time 60 -o dist/SHA256SUMS.txt "$BASE/SHA256SUMS.txt"
           (cd dist && grep "  ${NAME}\$" SHA256SUMS.txt | sha256sum -c -)
           echo "FILE=dist/$NAME" >> "$GITHUB_ENV"
 
       - name: Copy the installer to a direct-download URL
         id: storeurl
-        env:
-          AZURE_TENANT_ID: ${{ secrets.SIGN_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.SIGN_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.SIGN_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           URL="https://tdpdfreleases.blob.core.windows.net/releases/${TAG}/TDPdf-${TAG}-win-x64.exe"
-          TOKEN="$(curl -sSf -X POST "https://login.microsoftonline.com/$AZURE_TENANT_ID/oauth2/v2.0/token" \
-            --data-urlencode "client_id=$AZURE_CLIENT_ID" --data-urlencode "client_secret=$AZURE_CLIENT_SECRET" \
-            --data-urlencode "scope=https://storage.azure.com/.default" --data-urlencode "grant_type=client_credentials" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
+          # A fresh OIDC token and Entra exchange for the storage scope (each is single-use).
+          TOKEN="$(build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
+          : "${TOKEN:?could not get a storage token for SIGN_CLIENT_ID}"
           echo "::add-mask::$TOKEN"
           curl -sSf --max-time 600 -X PUT "$URL" \
             -H "Authorization: Bearer $TOKEN" \
@@ -77,9 +78,11 @@ jobs:
 
       - name: Repoint the Store listing and submit
         env:
-          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          # No client secret: publish-store.py mints its own assertion through the OIDC bridge.
+          MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
           MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
-          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
-          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
-        run: python3 build/store/publish-store.py "${{ steps.storeurl.outputs.url }}"
+          MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          STORE_URL: ${{ steps.storeurl.outputs.url }}
+        run: python3 build/store/publish-store.py "$STORE_URL"

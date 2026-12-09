@@ -1,4 +1,4 @@
-# Electronic Signature smoke test on real Windows (.github/workflows/esign-smoke.yml).
+# Electronic Signature smoke test on real Windows (.forgejo/workflows/esign-smoke.yml).
 #
 # Drives the real, single-file-published TDPdf.exe through UI Automation, mouse and keyboard,
 # against build/esign-smoke/mock_server.py — a stand-in signing service on 127.0.0.1 that TDPdf is

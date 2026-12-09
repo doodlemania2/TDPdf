@@ -1,11 +1,14 @@
-# The shared workflow lives in the public fleet-presence-dispatch repo: a public repo like this
-# one cannot call a reusable workflow from a private repo.
 # Tells tdpdf.com to rebuild on every push to main (fleet presence standard, requirement 7).
 # The site works out which features changed from presence/features.json. A feature that turns
 # "ready" also gets a social post drafted in TDPPublic.
 #
-# Push to main only, never pull_request: this job runs on the self-hosted tdpdf runner and holds
-# FLEET_DISPATCH_TOKEN. The release-time tdpdf-release dispatch in release.yml stays as it is.
+# The shared workflow is canonical on this Forgejo (doodlemania2/fleet-presence-dispatch) and is
+# pinned to a commit, because the feature-diff script is part of that file. Run from Forgejo, it
+# starts the site's own `app-changed` workflow through the Forgejo API with site_dispatch_token
+# (SOCIALS_TOKEN, a Forgejo token with write on the site repo).
+#
+# Push to main only, never pull_request: this job holds SOCIALS_TOKEN. The release-time rebuild
+# of the site is the site's own concern; release.yml no longer dispatches it.
 name: presence
 
 on:
@@ -21,10 +24,11 @@ concurrency:
 
 jobs:
   presence:
-    uses: doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@70da9eaa082fd9d5f99ea0a7c89df5025528f961  # main 2026-11-27
+    uses: doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@34fcda7c341680f7533ba79a1ecfdf6d211fa05c # main 2026-12-09
     with:
       property: tdpdf
       targets: '["doodlemania2/tdpdf-site"]'
-      runner: tdpdf
+      runner: tdp-linux
+      kit_ref: 34fcda7c341680f7533ba79a1ecfdf6d211fa05c
     secrets:
-      dispatch_token: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+      site_dispatch_token: ${{ secrets.SOCIALS_TOKEN }}

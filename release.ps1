@@ -7,7 +7,7 @@
        build/bundle-source.ps1 to zip the GPLv3 corresponding source).
     2. Computes the SHA256 of the EXE and prints the artifact paths.
 
-    Signed releases are produced only by pushing a version tag: .github/workflows/release.yml
+    Signed releases are produced only by pushing a version tag: .forgejo/workflows/release.yml
     signs the EXE with Jsign against Azure Artifact Signing, attaches it to the GitHub Release,
     updates the Microsoft Store listing and tells tdpdf-fleet to deploy to Intune.
     See CLAUDE.md, "Release checklist" and "Automated release pipeline".
