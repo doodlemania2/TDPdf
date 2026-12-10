@@ -307,6 +307,29 @@ jobs:
         if: env.HAS_AZSIGN != 'true'
         run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. Shipping an UNSIGNED exe."
 
+      # CycloneDX SBOM of the NuGet dependency graph (TDPdf.csproj, with the vendored PdfSharpCore project reference).
+      # Pinned tool version. The native payloads (PDFium, DjVuLibre, Little CMS, Tesseract) are not NuGet packages and
+      # are listed in THIRD-PARTY-NOTICES.md and each third_party/*/SOURCES.md instead. It is generated before staging
+      # so the file lands in dist/ ahead of SHA256SUMS.txt, and ships as the release asset TDPdf-<tag>-sbom.cdx.json.
+      - name: SBOM (CycloneDX)
+        env:
+          EnableWindowsTargeting: 'true'
+        run: |
+          set -euo pipefail
+          dotnet tool install CycloneDX --version 6.3.2 --tool-path "$RUNNER_TEMP/cyclonedx"
+          mkdir -p sbom
+          "$RUNNER_TEMP/cyclonedx/dotnet-CycloneDX" TDPdf.csproj \
+            -c Release -F Json -spv 1.6 -ipr \
+            -sn TDPdf -sv "${TAG#v}" \
+            -o sbom -fn "TDPdf-${TAG}-sbom.cdx.json"
+          python3 -I - "sbom/TDPdf-${TAG}-sbom.cdx.json" <<'PY'
+          import json, sys
+          bom = json.load(open(sys.argv[1]))
+          n = len(bom.get("components", []))
+          assert bom.get("bomFormat") == "CycloneDX" and n > 0, "the SBOM is empty or not CycloneDX"
+          print(f"SBOM: CycloneDX {bom['specVersion']}, {n} components")
+          PY
+
       - name: Stage release assets
         id: asset
         run: |
@@ -319,6 +342,8 @@ jobs:
           # asks for reproduction "in the documentation or other materials provided with the
           # distribution", and a Release page is the only documentation a binary-only download has.
           cp THIRD-PARTY-NOTICES.md dist/ || { echo "::error::THIRD-PARTY-NOTICES.md missing. Regenerate with build/generate-third-party-notices.ps1"; exit 1; }
+          # The SBOM goes in before SHA256SUMS.txt is computed, so the checksum file covers it.
+          cp "sbom/TDPdf-${TAG}-sbom.cdx.json" dist/ || { echo "::error::The SBOM step did not produce sbom/TDPdf-${TAG}-sbom.cdx.json"; exit 1; }
           ( cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt )
           ls -la dist
 
