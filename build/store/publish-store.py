@@ -13,7 +13,13 @@ Uses the Microsoft Store submission API for MSI or EXE apps directly
 Not the msstore CLI: it is not on NuGet (`dotnet tool install MSStore.CLI` fails), and on a
 workstation it waits on an interactive credential prompt.
 
-    MSSTORE_TENANT_ID MSSTORE_CLIENT_ID MSSTORE_CLIENT_SECRET MSSTORE_SELLER_ID MSSTORE_PRODUCT_ID
+    MSSTORE_SELLER_ID MSSTORE_PRODUCT_ID, plus one way to sign in to Entra (first match wins):
+      MSSTORE_ACCESS_TOKEN     a ready-made access token for https://api.store.microsoft.com
+      MSSTORE_CLIENT_SECRET    with MSSTORE_TENANT_ID and MSSTORE_CLIENT_ID (the old path)
+      MSSTORE_CLIENT_ASSERTION a ready-made client assertion, with MSSTORE_TENANT_ID and MSSTORE_CLIENT_ID
+      none of the above        inside a Forgejo job with `enable-openid-connect: true`, the script
+                               mints its own assertion through the fleet's oidc-mint bridge (no secret);
+                               needs MSSTORE_TENANT_ID and MSSTORE_CLIENT_ID
     python3 build/store/publish-store.py <installer-url> [--dry-run]
 
 --dry-run reads the current package and readiness and changes nothing.
@@ -36,16 +42,60 @@ def env(name):
     return v
 
 
-def token():
-    body = urllib.parse.urlencode({
+BRIDGE = os.environ.get("OIDC_BRIDGE_URL", "https://oidc-mint.cluster.thedoodleproject.net/token")
+ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+
+def _json(req):
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+
+def bridge_assertion():
+    """A fresh Entra client assertion from the oidc-mint bridge. Each Forgejo OIDC token is
+    single-use and the assertion lasts about five minutes, so mint it right before use."""
+    url, tok = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"), os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    if not url or not tok:
+        sys.exit("error: no Entra credential: set MSSTORE_ACCESS_TOKEN, MSSTORE_CLIENT_SECRET or "
+                 "MSSTORE_CLIENT_ASSERTION, or run in a job with `enable-openid-connect: true`")
+    fj = _json(urllib.request.Request(f"{url}&audience=oidc-bridge", headers={"Authorization": f"Bearer {tok}"}))
+    fj = fj.get("value")
+    if not fj:
+        sys.exit("error: Forgejo gave no OIDC token")
+    az = _json(urllib.request.Request(BRIDGE, b"", method="POST", headers={"Authorization": f"Bearer {fj}"}))
+    if not az.get("value"):
+        sys.exit(f"error: the oidc-mint bridge refused: {az.get('error') or az}")
+    return az["value"]
+
+
+def token_form():
+    """The form body for the Entra token request; one credential, chosen as the docstring says."""
+    form = {
         "client_id": env("MSSTORE_CLIENT_ID"),
-        "client_secret": env("MSSTORE_CLIENT_SECRET"),
         "scope": "https://api.store.microsoft.com/.default",
         "grant_type": "client_credentials",
-    }).encode()
-    url = f"https://login.microsoftonline.com/{env('MSSTORE_TENANT_ID')}/oauth2/v2.0/token"
-    with urllib.request.urlopen(urllib.request.Request(url, body), timeout=60) as r:
-        return json.load(r)["access_token"]
+    }
+    secret = os.environ.get("MSSTORE_CLIENT_SECRET", "").strip()
+    assertion = os.environ.get("MSSTORE_CLIENT_ASSERTION", "").strip()
+    if secret:
+        form["client_secret"] = secret
+    else:
+        form["client_assertion_type"] = ASSERTION_TYPE
+        form["client_assertion"] = assertion or bridge_assertion()
+    return form
+
+
+def token():
+    ready = os.environ.get("MSSTORE_ACCESS_TOKEN", "").strip()
+    if ready:
+        return ready
+    tenant = env("MSSTORE_TENANT_ID")
+    body = urllib.parse.urlencode(token_form()).encode()
+    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+    try:
+        return _json(urllib.request.Request(url, body))["access_token"]
+    except urllib.error.HTTPError as e:
+        sys.exit(f"error: Entra refused the Store token request (HTTP {e.code}): {e.read()[:600].decode(errors='replace')}")
 
 
 class Store:

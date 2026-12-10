@@ -1,0 +1,34 @@
+# Tells tdpdf.com to rebuild on every push to main (fleet presence standard, requirement 7).
+# The site works out which features changed from presence/features.json. A feature that turns
+# "ready" also gets a social post drafted in TDPPublic.
+#
+# The shared workflow is canonical on this Forgejo (doodlemania2/fleet-presence-dispatch) and is
+# pinned to a commit, because the feature-diff script is part of that file. Run from Forgejo, it
+# starts the site's own `app-changed` workflow through the Forgejo API with site_dispatch_token
+# (SOCIALS_TOKEN, a Forgejo token with write on the site repo).
+#
+# Push to main only, never pull_request: this job holds SOCIALS_TOKEN. The release-time rebuild
+# of the site is the site's own concern; release.yml no longer dispatches it.
+name: presence
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: presence
+  cancel-in-progress: false
+
+jobs:
+  presence:
+    uses: doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@34fcda7c341680f7533ba79a1ecfdf6d211fa05c # main 2026-12-09
+    with:
+      property: tdpdf
+      targets: '["doodlemania2/tdpdf-site"]'
+      runner: tdp-linux
+      kit_ref: 34fcda7c341680f7533ba79a1ecfdf6d211fa05c
+    secrets:
+      site_dispatch_token: ${{ secrets.SOCIALS_TOKEN }}

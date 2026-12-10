@@ -1,4 +1,4 @@
-"""A stand-in TDPdf Signing service for the Windows smoke test (.github/workflows/esign-smoke.yml).
+"""A stand-in TDPdf Signing service for the Windows smoke test (.forgejo/workflows/esign-smoke.yml).
 
 TDPdf is pointed at it with the ordinary TDPDF_DOCUMENSO_BASEURL environment variable (plain http
 is accepted for a loopback host), so the real, unmodified EXE runs its real code paths against it:

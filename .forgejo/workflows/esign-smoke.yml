@@ -1,12 +1,14 @@
 name: Electronic Signature smoke
 
-# Builds and single-file publishes THIS branch's TDPdf.exe on a GitHub-hosted Windows runner and
+# Builds and single-file publishes THIS branch's TDPdf.exe on the fleet's Windows build runner and
 # drives it through the Electronic Signature flows that cannot run anywhere else: the browser
 # sign-in's loopback listener under http.sys, the default-browser hand-off, the WebView2 signing
 # window (loader extraction, runtime detection, rendering, the navigation fence) and completion.
 # The signing service is build/esign-smoke/mock_server.py on 127.0.0.1, selected with TDPdf's
 # ordinary TDPDF_DOCUMENSO_BASEURL variable; nothing in the product is test-only.
-# Hosted runner on purpose: the self-hosted `tdpdf` runner is Linux and is for releases.
+# Runs on the capture runner (pve VM 100, label tdp-windows-capture, an interactive desktop session; the
+# build label is a session-0 service with no desktop, so WebView2 and the browser hand-off cannot run there). No credentials are used here, and it starts only from
+# an owner's workflow_dispatch, never pull_request or pull_request_target.
 on:
   workflow_dispatch:
 
@@ -19,7 +21,8 @@ concurrency:
 
 jobs:
   smoke:
-    runs-on: windows-2022
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot')
+    runs-on: ${{ vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +51,7 @@ jobs:
           ./build/esign-smoke/smoke.ps1 -Exe "$env:RUNNER_TEMP\publish\TDPdf.exe" `
             -Demo "$PWD\build\ghost\screenshots\demo" -Out "$env:RUNNER_TEMP\smoke"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: always()
         with:
           name: esign-smoke

@@ -26,7 +26,7 @@ runs:
         set -uo pipefail
         [ -n "${NTFY_URL:-}" ] || { echo "::warning::NTFY_URL not set; no alert sent"; exit 0; }
         TEXT="${GITHUB_WORKFLOW} failed on ${GITHUB_REF_NAME} (${GITHUB_EVENT_NAME}).
-        Commit ${GITHUB_SHA:0:7} - ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+        Commit ${GITHUB_SHA:0:7} - ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_NUMBER}"
         curl -sS -m 20 -X POST -H "Title: ${TITLE}" -H "Priority: ${PRIORITY}" \
           -H 'Tags: rotating_light' --data "$TEXT" "$NTFY_URL" >/dev/null \
           || echo "::warning::could not post to ntfy"

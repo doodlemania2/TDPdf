@@ -16,7 +16,7 @@ and wins if the two disagree.
 
 ## What a release is
 
-One tag push does everything. `.github/workflows/release.yml` runs on the self-hosted Linux runner `tdpdf` and:
+One tag push does everything. `.forgejo/workflows/release.yml` (Forgejo; the tag push dispatches the real run on `main`, because Azure sign-in via the OIDC bridge trusts only `refs/heads/main`) runs on the Linux runner `tdp-linux` and:
 
 1. checks the tag, the version and that the commit is on `origin/main`;
 2. runs the `tests/PdfCore` harness (must print ALL PASS);
@@ -171,8 +171,8 @@ hand it over (see `fleet-agent-handoff`).
 
 ## 8. Fleet-presence dispatches
 
-`.github/workflows/presence.yml` calls the shared
-`doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@main` on **every push to
+`.forgejo/workflows/presence.yml` calls the shared
+`doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@<pinned sha>` on **every push to
 `main`**, not on the tag:
 
 - `app-changed` goes to `doodlemania2/tdpdf-site` when the push touched any feature's `sources` globs in

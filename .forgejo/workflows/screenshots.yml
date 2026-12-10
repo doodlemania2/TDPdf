@@ -2,30 +2,26 @@ name: Screenshots
 
 # Captures real screenshots of a released TDPdf build for the Microsoft Store listing and
 # tdpdf.com, after every successful release. The app is WPF, so this needs an interactive
-# Windows desktop. It runs on a GitHub-hosted Windows runner until the repository variable
-# CAPTURE_RUNNER is set to `tdp-windows-capture`, the fleet's self-hosted Windows machine
-# (pve VM 100, see tdpdf-site docs/windows-capture-runner.md).
+# Windows desktop: the fleet's Windows capture runner (pve VM 100, label tdp-windows-capture,
+# see tdpdf-site docs/windows-capture-runner.md). Set the repository variable CAPTURE_RUNNER to
+# use another label; the default is tdp-windows-capture.
 #
 # tdpdf-site fetches the newest `screenshots` artifact itself and keeps the last good set,
 # so nothing is copied by hand and no images go into git.
 #
 # The capture machine has TDPdf installed for all users (Intune), so there it can only show the
-# "managed" install prompt. When the capture runs there, a second job on a clean hosted runner takes
-# the first-run and Reinstall prompts, and `publish` merges both sets into `screenshots`. Full-screen
-# grabs from failed shots go to `screenshots-debug`, which is never published.
+# "managed" install prompt. A second job (install-clean) takes the first-run and Reinstall
+# prompts, and `publish` combines both sets into `screenshots`. Full-screen grabs from failed
+# shots go to `screenshots-debug`, which is never published.
 #
-# Safe for that machine because this repo is public:
-#   - Only three things start it: a finished Release run (`workflow_run`), `workflow_dispatch`
-#     and a push to a `screenshots/**` branch. Never `pull_request` or `pull_request_target`.
-#     A `workflow_run` always runs this file as it is on main, and Release itself starts only
-#     from tag pushes and owner dispatches, so a fork's code can never reach the machine.
-#   - The job runs only when the repository owner started it (github.actor; for workflow_run
-#     that is whoever started the Release run).
-#   - Keep "Require approval for all outside collaborators" on in the repository's Actions settings.
+# Safe for those machines:
+#   - Only three things start it: release.yml's final job (through the Forgejo API, with the
+#     tag; Forgejo's workflow_run is not reliable), `workflow_dispatch` and a push to a
+#     `screenshots/**` branch. Never `pull_request` or `pull_request_target`.
+#   - Every job on a tdp-windows* label runs only when the repository owner started it
+#     (github.actor).
+#   - The Azure sign-in is not used here, so no credential reaches the machines.
 on:
-  workflow_run:
-    workflows: [release]
-    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -33,11 +29,11 @@ on:
         required: false
         default: ''
       runner:
-        description: Runner label to try for this run only (for example tdp-windows-capture). Empty uses the CAPTURE_RUNNER variable, else the hosted runner.
+        description: Runner label to try for this run only (for example tdp-windows-capture). Empty uses the CAPTURE_RUNNER variable, else tdp-windows-capture.
         required: false
         default: ''
       source:
-        description: Build TDPdf from the dispatched branch instead of downloading a release, to check a fix before it ships. Runs on hosted windows-2022, never the capture VM. The pictures go to `screenshots-source`, never to `screenshots`.
+        description: Build TDPdf from the dispatched branch instead of downloading a release, to check a fix before it ships. Runs on the capture runner too. The pictures go to `screenshots-source`, never to `screenshots`.
         type: boolean
         default: false
       shots:
@@ -57,12 +53,10 @@ concurrency:
 
 jobs:
   capture:
-    if: >-
-      github.actor == github.repository_owner &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
-    # A source build is unsigned. It always runs on a clean hosted runner: the capture VM's security
-    # policy refuses to start unsigned programs ("Access is denied"), and unsigned code stays off it.
-    runs-on: ${{ inputs.source && 'windows-2022' || inputs.runner || vars.CAPTURE_RUNNER || 'windows-2022' }}
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot')
+    # A source build is unsigned and runs on the same desktop-session runner (the build label is a
+    # session-0 service with no desktop, so it cannot draw a window).
+    runs-on: ${{ github.event.inputs.runner || vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,30 +90,30 @@ jobs:
             throw "The primary screen is $($b.Width)x$($b.Height), not 1920x1080. Is the capture user signed in at the console, and is the display set to 1920x1080 at 100% scaling?"
           }
 
-      # The tag picks which signed release to download. A Release run started by a tag push
-      # names its tag in head_branch; anything else (a re-release dispatch, a screenshots/**
-      # push, an empty input) captures the latest published release.
+      # The tag picks which signed release to download. release.yml passes the tag it just
+      # published; anything else (a screenshots/** push, an empty input) captures the latest release.
       - name: Pick the release
-        if: ${{ !inputs.source }}
+        if: ${{ github.event.inputs.source != 'true' }}
         id: tag
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          GH_RELEASES_READ: ${{ secrets.GH_RELEASES_READ }}
         run: |
           $pattern = '^v\d+\.\d+\.\d+\.\d+$'
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:RUN_BRANCH -match $pattern) { $env:RUN_BRANCH } else { '' }
+          $tag = $env:INPUT_TAG
           if (-not $tag) {
-            $tag = (Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } "https://api.github.com/repos/$env:REPO/releases/latest").tag_name
+            # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
+            $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
+            if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
+            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
           }
           if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "Capturing $tag"
 
       - name: Download release exe
-        if: ${{ !inputs.source }}
+        if: ${{ github.event.inputs.source != 'true' }}
         shell: pwsh
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -135,7 +129,7 @@ jobs:
 
       # An unsigned build of the dispatched branch, only on an owner's workflow_dispatch.
       - name: Build from source
-        if: ${{ inputs.source }}
+        if: ${{ github.event.inputs.source == 'true' }}
         shell: pwsh
         run: |
           dotnet build TDPdf.csproj -c Release -o "$env:RUNNER_TEMP\tdpdf-build"
@@ -153,15 +147,15 @@ jobs:
             -Demo "$PWD\build\screenshots\demo" -Out "$env:RUNNER_TEMP\shots" `
             -DebugOut "$env:RUNNER_TEMP\shots-debug" -Shots $only
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: always()
         with:
           # A source build is not a release, so it never becomes `screenshots` (which the site reads).
-          name: ${{ inputs.source && 'screenshots-source' || 'shots-desktop' }}
+          name: ${{ github.event.inputs.source == 'true' && 'screenshots-source' || 'shots-desktop' }}
           path: ${{ runner.temp }}/shots
-          retention-days: ${{ inputs.source && 7 || 1 }}
+          retention-days: ${{ github.event.inputs.source == 'true' && 7 || 1 }}
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: always()
         with:
           name: screenshots-debug
@@ -171,12 +165,12 @@ jobs:
 
   # The first-run and Reinstall prompts need a machine without TDPdf installed for all users.
   # Only needed when `capture` runs on the self-hosted machine; on a hosted runner it takes them itself.
+  # NOTE: on this shared machine TDPdf may be installed machine-wide (Intune), so only the managed
+  # install prompt may result here; whether a clean first-run/Reinstall shot is possible needs a
+  # decision from K3s.
   install-clean:
-    if: >-
-      github.actor == github.repository_owner &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
-      (inputs.runner || vars.CAPTURE_RUNNER) != '' && !inputs.source
-    runs-on: windows-2022
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot') && github.event.inputs.source != 'true'
+    runs-on: ${{ vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,14 +187,15 @@ jobs:
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          GH_RELEASES_READ: ${{ secrets.GH_RELEASES_READ }}
         run: |
           $pattern = '^v\d+\.\d+\.\d+\.\d+$'
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:RUN_BRANCH -match $pattern) { $env:RUN_BRANCH } else { '' }
+          $tag = $env:INPUT_TAG
           if (-not $tag) {
-            $tag = (Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } "https://api.github.com/repos/$env:REPO/releases/latest").tag_name
+            # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
+            $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
+            if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
+            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
           }
           if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
@@ -225,7 +220,7 @@ jobs:
             -Demo "$PWD\build\screenshots\demo" -Out "$env:RUNNER_TEMP\shots" `
             -DebugOut "$env:RUNNER_TEMP\shots-debug" -Shots install
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         if: always()
         with:
           name: shots-install
@@ -234,15 +229,32 @@ jobs:
           if-no-files-found: ignore
 
   # One `screenshots` artifact, whichever machines took the pictures. tdpdf-site fetches it.
+  # Forgejo has only the v3 artifact API: no upload-artifact/merge, no patterns, no delete-merged,
+  # and a download of an artifact that was never uploaded fails. So each set is downloaded by name
+  # (the install set may legitimately be missing) and everything is uploaded again as one artifact.
   publish:
     needs: [capture, install-clean]
-    if: always() && needs.capture.result != 'skipped' && !inputs.source
-    runs-on: ubuntu-latest
+    if: always() && needs.capture.result != 'skipped' && github.event.inputs.source != 'true'
+    runs-on: tdp-linux
     timeout-minutes: 5
     steps:
-      - uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
+        continue-on-error: true
+        with:
+          name: shots-desktop
+          path: merged
+      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
+        continue-on-error: true
+        with:
+          name: shots-install
+          path: merged
+      - name: Check there is something to publish
+        run: |
+          set -euo pipefail
+          [ -d merged ] && [ -n "$(ls -A merged)" ] || { echo "::error::Neither shots-desktop nor shots-install was produced."; exit 1; }
+          ls -la merged
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         with:
           name: screenshots
-          pattern: shots-*
+          path: merged
           retention-days: 90
-          delete-merged: true
