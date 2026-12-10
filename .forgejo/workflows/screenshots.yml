@@ -53,7 +53,7 @@ concurrency:
 
 jobs:
   capture:
-    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot')
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin')
     # A source build is unsigned and runs on the same desktop-session runner (the build label is a
     # session-0 service with no desktop, so it cannot draw a window).
     runs-on: ${{ github.event.inputs.runner || vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
@@ -169,7 +169,7 @@ jobs:
   # install prompt may result here; whether a clean first-run/Reinstall shot is possible needs a
   # decision from K3s.
   install-clean:
-    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot') && github.event.inputs.source != 'true'
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin') && github.event.inputs.source != 'true'
     runs-on: ${{ vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 15
     steps:

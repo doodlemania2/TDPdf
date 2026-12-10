@@ -33,7 +33,7 @@ concurrency:
 jobs:
   store:
     # Only the repo owner may start this (anyone with write access can press workflow_dispatch).
-    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot') && github.ref == 'refs/heads/main'
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin') && github.ref == 'refs/heads/main'
     runs-on: tdp-linux
     timeout-minutes: 30
     enable-openid-connect: true
