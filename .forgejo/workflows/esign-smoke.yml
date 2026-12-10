@@ -6,7 +6,8 @@ name: Electronic Signature smoke
 # window (loader extraction, runtime detection, rendering, the navigation fence) and completion.
 # The signing service is build/esign-smoke/mock_server.py on 127.0.0.1, selected with TDPdf's
 # ordinary TDPDF_DOCUMENSO_BASEURL variable; nothing in the product is test-only.
-# Runs on tdp-windows-build (pve VM 100). No credentials are used here, and it starts only from
+# Runs on the capture runner (pve VM 100, label tdp-windows-capture, an interactive desktop session; the
+# build label is a session-0 service with no desktop, so WebView2 and the browser hand-off cannot run there). No credentials are used here, and it starts only from
 # an owner's workflow_dispatch, never pull_request or pull_request_target.
 on:
   workflow_dispatch:
@@ -21,7 +22,7 @@ concurrency:
 jobs:
   smoke:
     if: github.actor == github.repository_owner
-    runs-on: tdp-windows-build
+    runs-on: ${{ vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

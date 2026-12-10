@@ -148,6 +148,16 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.name }}
           fetch-depth: 0
 
+      # Helpers (OIDC token, Store submit) always come from main, so re-running or dry-running an
+      # older tag still finds them. The build itself stays on the tag tree above.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: ci-main
+          sparse-checkout: |
+            build/ci
+            build/store
+
       - name: Require the tagged commit to be on main
         run: |
           set -euo pipefail
@@ -269,7 +279,7 @@ jobs:
           # specify the Azure API access token"), so trade the job's OIDC identity for one here and
           # hand Jsign `--storepass env:AZSIGN_TOKEN`, which keeps the token off the command line
           # and out of `ps`. It lives about an hour, far longer than one signature takes.
-          AZSIGN_TOKEN="$(build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://codesigning.azure.net/.default)"
+          AZSIGN_TOKEN="$(ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://codesigning.azure.net/.default)"
           : "${AZSIGN_TOKEN:?could not get an Artifact Signing token for SIGN_CLIENT_ID}"
           echo "::add-mask::$AZSIGN_TOKEN"
           export AZSIGN_TOKEN
@@ -353,7 +363,7 @@ jobs:
       # Skipped entirely for an unsigned build: submitting one would be rejected at certification.
       - name: Copy the installer to a direct-download URL for the Store
         id: storeurl
-        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true'
+        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true' && steps.ghrel.outcome == 'success'
         env:
           SIGN_TENANT_ID: ${{ vars.SIGN_TENANT_ID }}
           SIGN_CLIENT_ID: ${{ vars.SIGN_CLIENT_ID }}
@@ -361,7 +371,7 @@ jobs:
           set -euo pipefail
           FILE="dist/TDPdf-${TAG}-win-x64.exe"
           URL="https://tdpdfreleases.blob.core.windows.net/releases/${TAG}/TDPdf-${TAG}-win-x64.exe"
-          TOKEN="$(build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
+          TOKEN="$(ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
           : "${TOKEN:?could not get a storage token for SIGN_CLIENT_ID}"
           echo "::add-mask::$TOKEN"
           # One Put Blob (allowed up to 5000 MiB on this API version). A re-run overwrites the
@@ -382,7 +392,7 @@ jobs:
 
       - name: Update Microsoft Store listing
         id: store
-        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true'
+        if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed == 'true' && github.event.inputs.skip_store != 'true' && steps.ghrel.outcome == 'success'
         # The Store must never cost the fleet its update: the Store API answers 404 "No Product
         # Found" for an EXE app until its first, hand-made submission has been published
         # (Microsoft's documented prerequisite). A failure here is reported in the summary and the
@@ -399,7 +409,7 @@ jobs:
           STORE_URL: ${{ steps.storeurl.outputs.url }}
         # Repoints the existing package's installer URL, commits, waits for readiness, submits.
         # Calls the Store submission API directly; see the script for why not the msstore CLI.
-        run: python3 build/store/publish-store.py "$STORE_URL"
+        run: python3 ci-main/build/store/publish-store.py "$STORE_URL"
 
       - name: Note why the Store step was skipped
         if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed != 'true'
