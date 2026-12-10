@@ -493,7 +493,8 @@ internal static class DjvuTests
                     if (contents.Elements.GetDictionary(i)?.Stream is { } s) sb.Append(Encoding.Latin1.GetString(s.UnfilteredValue));
                 Check("djvu pdf: the text layer is in render mode 3 (invisible)", sb.ToString().Contains("3 Tr"), "");
             }
-            Check("djvu pdf: progress is reported for every page and at the end", progress.Count >= 4 && progress.Last() == 4, string.Join(",", progress));
+            // Progress<T> posts each report to the thread pool, so they can arrive out of order (0,1,2,4,3 seen on a busy runner): check the highest value, not the last.
+            Check("djvu pdf: progress is reported for every page and at the end", progress.Count >= 4 && progress.Max() == 4, string.Join(",", progress));
 
             bool canceled = false;
             using var cts = new CancellationTokenSource(); cts.Cancel();
