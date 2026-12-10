@@ -5,8 +5,9 @@
 
     Stryker.NET finds its killing tests through a test framework, and the harness is a plain console
     exe that prints PASS/FAIL, so Stryker cannot drive it directly. This project references the
-    harness (which compiles the real Services/*.cs files in) and runs its entry point in-process as
-    one test that fails on a non-zero exit code. A mutant is killed when any harness check fails.
+    harness (which compiles the real Services/*.cs files in) and runs it as a child process (the DjVu
+    checks re-launch the harness exe, which an in-process call would break) as one test that fails on a
+    non-zero exit code or a missing ALL PASS. A mutant is killed when any harness check fails.
 
     Used only by .forgejo/workflows/mutation.yml via stryker-config.json. Nothing here ships, and it
     is not part of TDPdf.sln. Never run mutation on m4 (fleet quality standard, section 3).

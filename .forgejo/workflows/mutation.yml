@@ -1,6 +1,6 @@
 name: mutation
 
-# Full mutation run of the pure logic under Services/ (fleet quality standard, section 3).
+# Full mutation run of a curated set of pure-logic files under Services/ (fleet quality standard, section 3).
 #
 # Stryker.NET 5.2.0 mutates the real Services/*.cs files, which the tests/PdfCore harness compiles in, and
 # the harness (wrapped as one VSTest test in tests/PdfCoreStryker) decides whether each mutant is killed.
@@ -10,10 +10,10 @@ name: mutation
 # Weekly slot: Friday 01:17 UTC (quality-adoption.md: one property per slot), plus manual runs.
 # Runs on tdp-linux (doodlemanage / doodledeutsch). NEVER on m4, never on the k3s cluster.
 #
-# Cost: each mutant runs the whole harness (about 12 s), and Stryker cannot tell the suites apart because the
-# harness is one test, so the run is long. The first run measures it; set timeout-minutes to
-# max(2 x slowest measured run + 15, 60) minutes afterwards. If it proves too slow, split the harness into
-# one test per suite so Stryker's per-test coverage can skip the irrelevant mutants.
+# Cost: coverage-analysis is off (the harness runs as a child process and records no per-test coverage), so
+# every mutant runs the whole harness, about 12 s. All of Services/ would take 12-19 hours; the 12 files in
+# stryker-config.json are about 2,500 mutants, a few hours on 4 workers, well under the timeout. The first run
+# measures it; then set timeout-minutes to max(2 x slowest measured run + 15, 60) and grow the file list.
 #
 # Not a push or pull_request job, so Dependabot never starts it. The report is kept as a run artifact.
 
@@ -37,9 +37,9 @@ env:
 
 jobs:
   stryker:
-    name: Stryker.NET, Services/**
+    name: Stryker.NET, curated Services files
     runs-on: tdp-linux
-    timeout-minutes: 720
+    timeout-minutes: 480
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -72,15 +72,24 @@ jobs:
           export DOTNET_ROOT
           "$RUNNER_TEMP/tools/dotnet-stryker" --config-file stryker-config.json --output "$RUNNER_TEMP/stryker"
 
-      - name: Keep the report
+      - name: Upload the report (html + json)
+        if: always()
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        with:
+          name: mutation-report
+          path: |
+            ${{ runner.temp }}/stryker/**/reports/mutation-report.html
+            ${{ runner.temp }}/stryker/**/reports/mutation-report.json
+          if-no-files-found: error
+
+      # A run with no report, or one that tested or killed nothing, is a failure, not a pass.
+      - name: Check the report and print the score
         if: always()
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/stryker"
-          find "$RUNNER_TEMP/stryker" -maxdepth 3 | head -20
-          f=$(find "$RUNNER_TEMP/stryker" -name 'mutation-report.json' | head -1 || true)
-          if [ -n "$f" ]; then
-            python3 -I - "$f" <<'PY'
+          f=$(find "$RUNNER_TEMP/stryker" -name 'mutation-report.json' 2>/dev/null | head -1 || true)
+          [ -n "$f" ] || { echo "::error::Stryker produced no mutation-report.json"; exit 1; }
+          python3 -I - "$f" <<'PY'
           import json, sys
           r = json.load(open(sys.argv[1]))
           c = {}
@@ -90,6 +99,8 @@ jobs:
           killed = c.get("Killed", 0) + c.get("Timeout", 0)
           valid = killed + c.get("Survived", 0) + c.get("NoCoverage", 0)
           print("mutants:", c)
-          print("mutation score: %.2f%%" % (100.0 * killed / valid if valid else 0.0))
+          if valid == 0 or killed == 0:
+              print("::error::no mutant was tested or killed (killed+timeout=%d, tested=%d); the run proves nothing" % (killed, valid))
+              sys.exit(1)
+          print("mutation score: %.2f%%" % (100.0 * killed / valid))
           PY
-          fi

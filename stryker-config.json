@@ -1,14 +1,25 @@
 {
   "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-net/master/src/Stryker.Core/Stryker.Core/stryker-config.schema.json",
-  "_about": "Stryker.NET 5.2.0 on the pure logic under Services/ (fleet quality standard, section 3). The mutated project is the PdfCore harness, which compiles the real Services/*.cs files in; the killing tests are the harness itself, wrapped as one VSTest test in tests/PdfCoreStryker. Runs weekly from .forgejo/workflows/mutation.yml on tdp-linux (Fri 01:17 UTC). NEVER run it on m4. The tier starts report-only (break 0) until one full run has measured a score; then set break to about 5 points under it. Floors only rise.",
+  "_about": "Stryker.NET 5.2.0 on a curated set of 12 pure-logic files under Services/ (fleet quality standard, section 3). The list is: MergePlan, SpreadRows, MarkArrange, ContextMenuModel, MenuLayouts, WindowPlacementMath, WindowFitMath, ZoomAnchorMath, PageRangeSpec, FilePathPolicy, SplitLayout, FlattenResolution: pure functions (no PDFium, no WPF) with dedicated harness suites, about 2,300 lines in all. coverage-analysis is off because the harness runs as a child process and records no per-test coverage, so every mutant runs the whole harness (about 12 s); the whole of Services/ would take 12-19 hours, this set a few hours. Grow the list one file at a time as the run time allows. The mutated project is the PdfCore harness, which compiles the real Services/*.cs files in; the killing tests are the harness itself, wrapped as one VSTest test in tests/PdfCoreStryker. Runs weekly from .forgejo/workflows/mutation.yml on tdp-linux (Fri 01:17 UTC). NEVER run it on m4. The tier starts report-only (break 0) until one full run has measured a score; then set break to about 5 points under it. Floors only rise.",
   "stryker-config": {
     "project": "tests/PdfCore/PdfCore.Tests.csproj",
     "test-projects": ["tests/PdfCoreStryker/PdfCoreStryker.csproj"],
     "configuration": "Release",
     "test-runner": "vstest",
+    "coverage-analysis": "off",
     "mutate": [
-      "**/Services/**/*.cs",
-      "!**/tests/**"
+      "**/Services/MergePlan.cs",
+      "**/Services/SpreadRows.cs",
+      "**/Services/MarkArrange.cs",
+      "**/Services/ContextMenuModel.cs",
+      "**/Services/MenuLayouts.cs",
+      "**/Services/WindowPlacementMath.cs",
+      "**/Services/WindowFitMath.cs",
+      "**/Services/ZoomAnchorMath.cs",
+      "**/Services/PageRangeSpec.cs",
+      "**/Services/FilePathPolicy.cs",
+      "**/Services/SplitLayout.cs",
+      "**/Services/FlattenResolution.cs"
     ],
     "mutation-level": "Standard",
     "reporters": ["json", "html", "progress"],
