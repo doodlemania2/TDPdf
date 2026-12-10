@@ -1,0 +1,212 @@
+name: ci
+
+# The test and quality gate for TDPdf (fleet quality standard, /Volumes/Data/repos/CLAUDE.md "Quality
+# standard"). Until now the tests ran only inside release.yml; this runs them on every push to main.
+#
+# Triggers: a push to main and a manual run. NOT pull_request and NOT dependabot branches: Dependabot
+# changes are notices, never CI runs (fleet rule), and a push is a CI run, so push once.
+#
+# What it enforces, in order of cost:
+#   build   TDPdf.csproj builds with --no-incremental and ZERO warnings (the baseline since 2.2.1.0).
+#   test    the tests/PdfCore harness prints ALL PASS and ran at least MIN_CHECKS checks (a run that matched
+#           nothing is a failure, not a pass); line/branch/method coverage is measured with coverlet and held
+#           to coverage/floors.json (floor = floor(measured) - 2, floors only rise); lines added by the push
+#           need 85% line / 80% branch coverage; the gate scripts prove themselves red first.
+#   format  `dotnet format whitespace` findings may not rise above coverage/format-baseline.json (the tree is
+#           not format-clean today; this ratchets instead of reformatting 100 files).
+#   ci-ok   one summary job that always reports; a skipped or failed job above makes it red. (This workflow has
+#           no pull_request trigger, so it is a push-time summary, not a PR check that branch protection can require.)
+#
+# Security scans (gitleaks, vulnerable packages, OSV) are in security.yml. Mutation is in mutation.yml.
+#
+# Never run on m4: this is the runner's job. The full harness takes about 15 s of test time.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  EnableWindowsTargeting: 'true'
+  # The harness prints about 3,640 PASS lines today; a run far below that did not execute the suites.
+  MIN_CHECKS: '3000'
+
+jobs:
+  build:
+    name: Build, zero warnings
+    runs-on: tdp-linux
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # DOTNET_INSTALL_DIR: an unprivileged runner cannot write /usr/share/dotnet (see release.yml).
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      # --no-incremental: an incremental build skips CoreCompile and reports a false clean that hides every
+      # warning just introduced. -warnaserror turns any CS*/CA*/MSB* warning into a failed build. NU1900-NU1904 (a
+      # vulnerable package, or an unreachable audit feed) are kept as warnings here: security.yml owns that gate, and a
+      # new advisory published overnight must not turn an unrelated build red.
+      - name: Restore
+        run: dotnet restore TDPdf.csproj
+
+      - name: Build (Release, --no-incremental, warnings are errors)
+        run: dotnet build TDPdf.csproj -c Release --no-restore --no-incremental -warnaserror -warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904
+
+  test:
+    name: Tests, coverage floors, changed-line coverage
+    runs-on: tdp-linux
+    timeout-minutes: 30
+    env:
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the changed-line gate diffs against the commit before the push
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      # The harness font resolver (tests/PdfCore/Program.cs) needs DejaVu or Liberation on Linux.
+      - name: Fonts for the harness
+        run: |
+          set -euo pipefail
+          if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; else SUDO=; fi
+          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ] && [ ! -f /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf ]; then
+            $SUDO apt-get update -qq
+            $SUDO apt-get install -y -qq fonts-dejavu-core
+          fi
+
+      # The commit to diff against: the one before this push; for a manual run or a new branch (no usable `before`),
+      # the merge base with origin/main, so the checks below still run instead of skipping.
+      - name: Work out the base commit
+        run: |
+          set -euo pipefail
+          base="${BEFORE:-}"
+          if [[ -z "$base" ]] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then
+            base=$(git merge-base origin/main HEAD) || { echo "::error::no origin/main to diff against"; exit 1; }
+            echo "No usable 'before' commit; using the merge base with origin/main."
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "Base commit: $base"
+
+      # The gates must go red before they are trusted to go green.
+      - name: Gate self-tests
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/coverage_gate.py --self-test
+          python3 -I scripts/ci/format_gate.py --self-test
+
+      - name: Build the harness
+        run: dotnet build tests/PdfCore/PdfCore.Tests.csproj -c Release --no-incremental
+
+      # coverlet.console wraps the harness exe. --include-test-assembly is required: the real Services/*.cs files
+      # are compiled INTO PdfCore.Tests (it is the assembly under test), and coverlet skips that assembly otherwise.
+      - name: Run the harness with coverage
+        run: |
+          set -euo pipefail
+          DOTNET_ROOT="$(dirname "$(readlink -f "$(command -v dotnet)")")"
+          export DOTNET_ROOT
+          dotnet tool install coverlet.console --version 10.1.1 --tool-path "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/coverlet" tests/PdfCore/bin/Release/net10.0/PdfCore.Tests.dll \
+            --target dotnet --targetargs "tests/PdfCore/bin/Release/net10.0/PdfCore.Tests.dll" \
+            --format cobertura --output "$RUNNER_TEMP/coverage.cobertura.xml" \
+            --include-test-assembly --include "[PdfCore.Tests]*" --exclude-by-file "**/tests/PdfCore/**" \
+            2>&1 | tee "$RUNNER_TEMP/test-output.txt"
+
+      # A green that could not have been red is a failure: assert the executed count, not the exit code.
+      - name: Assert the suites ran
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/test-output.txt"
+          grep -q "^ALL PASS" "$out" || { echo "::error::The harness did not print ALL PASS"; exit 1; }
+          passed=$(grep -c '^  PASS' "$out" || true)
+          failed=$(grep -c '^  FAIL' "$out" || true)
+          echo "checks passed: $passed, failed: $failed (minimum $MIN_CHECKS)"
+          [ "$failed" -eq 0 ] || { echo "::error::$failed harness checks failed"; exit 1; }
+          [ "$passed" -ge "$MIN_CHECKS" ] || { echo "::error::Only $passed checks ran; expected at least $MIN_CHECKS. A suite stopped running."; exit 1; }
+
+      - name: Coverage floors (only rise)
+        run: python3 -I scripts/ci/coverage_gate.py floors "$RUNNER_TEMP/coverage.cobertura.xml" coverage/floors.json --base-ref "$BASE"
+
+      # Lines this push added or changed in files the harness measures: 85% line, 80% branch, whatever the totals
+      # are. Files the harness does not compile in (the WPF windows) cannot be measured here: modified ones are
+      # listed, NEW ones fail unless named in coverage/unmeasured-allow.txt.
+      - name: Changed-line coverage (85 line / 80 branch)
+        run: python3 -I scripts/ci/coverage_gate.py changed "$RUNNER_TEMP/coverage.cobertura.xml" "$BASE" --head "$GITHUB_SHA"
+
+  format:
+    name: Format ratchet
+    runs-on: tdp-linux
+    timeout-minutes: 20
+    env:
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      # The commit to diff against: the one before this push; for a manual run or a new branch (no usable `before`),
+      # the merge base with origin/main, so the checks below still run instead of skipping.
+      - name: Work out the base commit
+        run: |
+          set -euo pipefail
+          base="${BEFORE:-}"
+          if [[ -z "$base" ]] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then
+            base=$(git merge-base origin/main HEAD) || { echo "::error::no origin/main to diff against"; exit 1; }
+            echo "No usable 'before' commit; using the merge base with origin/main."
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "Base commit: $base"
+
+      # `dotnet format --verify-no-changes` exits 0 when clean and 2 with findings (and a report); there are 2,503
+      # findings in the tree today, so the gate compares the COUNT with the baseline. format_gate.py takes the exit
+      # code: any other code, or a failure with no report, fails the job. The SDK version is passed so a formatter
+      # change across SDK feature bands is named in the failure instead of looking like a regression.
+      - name: dotnet format whitespace, count against the baseline
+        run: |
+          set -euo pipefail
+          dotnet restore TDPdf.csproj
+          rc=0
+          dotnet format whitespace TDPdf.csproj --verify-no-changes --no-restore --report "$RUNNER_TEMP/fmt" || rc=$?
+          python3 -I scripts/ci/format_gate.py "$RUNNER_TEMP/fmt" coverage/format-baseline.json \
+            --exit-code "$rc" --sdk "$(dotnet --version)" --base-ref "$BASE"
+
+  # A summary job that always reports on the push; a skipped or failed needed job makes it red. There is no
+  # pull_request trigger, so this is not a required PR check.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [build, test, format]
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a needed job ended '$r'"; exit 1; }
+          done

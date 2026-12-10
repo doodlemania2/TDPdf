@@ -1,19 +1,24 @@
-# Tells tdpdf.com to rebuild on every push to main (fleet presence standard, requirement 7).
-# The site works out which features changed from presence/features.json. A feature that turns
-# "ready" also gets a social post drafted in TDPPublic.
+# Tells the TDPdf site to rebuild on every push to main (fleet presence standard, requirement 7).
 #
-# The shared workflow is canonical on this Forgejo (doodlemania2/fleet-presence-dispatch) and is
-# pinned to a commit, because the feature-diff script is part of that file. Run from Forgejo, it
-# starts the site's own `app-changed` workflow through the Forgejo API with site_dispatch_token
-# (SOCIALS_TOKEN, a Forgejo token with write on the site repo).
+# Forgejo 15 resolves the owner of a cross-repo job-level `uses:` as a user, and doodlemania2 is an
+# org, so the shared fleet-presence-dispatch workflow cannot be called from here. This does what it
+# does with plain steps (the same shape chores uses): start the one site workflow that listens for the
+# app, site.yml, through the Forgejo API,
+#   POST /api/v1/repos/doodlemania2/tdpdf-site/actions/workflows/site.yml/dispatches  {"ref":"main"}
+# Only site.yml: signing.yml belongs to documenso, and docs.yml runs in strict mode when dispatched, so neither is
+# started from here (the site's own schedule picks docs up).
+# using SOCIALS_TOKEN (a Forgejo token with write on the site repo). The site works out for itself
+# what changed from presence/features.json and the latest release, so no inputs are sent.
 #
-# Push to main only, never pull_request: this job holds SOCIALS_TOKEN. The release-time rebuild
-# of the site is the site's own concern; release.yml no longer dispatches it.
+# Push to main only, never pull_request: this job holds SOCIALS_TOKEN. When the token is missing or
+# a dispatch is refused it warns and exits 0, so it never turns a push red; the site's own
+# scheduled run is the fallback.
 name: presence
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,11 +29,28 @@ concurrency:
 
 jobs:
   presence:
-    uses: doodlemania2/fleet-presence-dispatch/.github/workflows/presence-dispatch.yml@34fcda7c341680f7533ba79a1ecfdf6d211fa05c # main 2026-12-09
-    with:
-      property: tdpdf
-      targets: '["doodlemania2/tdpdf-site"]'
-      runner: tdp-linux
-      kit_ref: 34fcda7c341680f7533ba79a1ecfdf6d211fa05c
-    secrets:
-      site_dispatch_token: ${{ secrets.SOCIALS_TOKEN }}
+    name: Tell tdpdf-site to rebuild
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    env:
+      API: ${{ github.server_url }}/api/v1
+      TOKEN: ${{ secrets.SOCIALS_TOKEN }}
+      TARGET: doodlemania2/tdpdf-site
+    steps:
+      - name: Dispatch the site workflows
+        run: |
+          set -u
+          if [ -z "${TOKEN}" ]; then
+            echo "::warning::SOCIALS_TOKEN is not set; tdpdf-site was not told. Its scheduled run picks this up."
+            exit 0
+          fi
+          for wf in site.yml; do
+            # The token goes to curl through a config file on a pipe, never in argv (visible in the process list).
+            code=$(curl -K <(printf 'header = "Authorization: token %s"\n' "${TOKEN}") -sS -o "${RUNNER_TEMP}/dispatch.out" -w '%{http_code}' --max-time 30 -X POST \
+              -H "Content-Type: application/json" \
+              "${API}/repos/${TARGET}/actions/workflows/${wf}/dispatches" -d '{"ref":"main"}') || code=000
+            case "${code}" in
+              2*) echo "${TARGET} ${wf} started." ;;
+              *) echo "::warning::${TARGET} ${wf} answered ${code}; its scheduled run picks this change up."; cat "${RUNNER_TEMP}/dispatch.out" || true ;;
+            esac
+          done

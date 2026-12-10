@@ -1,0 +1,23 @@
+# gitleaks config for TDPdf (fleet quality standard, section 4). Extends the default rules.
+#
+# The allowlist holds every finding a full-history scan (2026-12-10, 7,071 commits, gitleaks 8.30.1) raised that
+# is not a secret. All of it is old history inherited from the KillerPDF fork or generated data:
+#   - pdf-landing/shortcuts.generated.js: generated key-name tables (1,093 hits, generic-api-key)
+#   - Strings/*.xaml: localisation resource keys that look like keys (generic-api-key)
+#   - validation/benchmarks/**: CSV rows naming test PDFs ("...key-missing.pdf") (generic-api-key)
+#   - KillerPDF.Tests/: upstream's test project (a throwaway test certificate, private-key); no longer in the tree
+# The current tree scans clean without this file. Do not add a path here to get a change through: a finding in code
+# we own is a secret until proven otherwise. Rotate it and remove it instead.
+title = "TDPdf"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "generated tables, localisation keys, benchmark inventories and upstream test fixtures (see the header)"
+paths = [
+  '''^pdf-landing/shortcuts\.generated\.js$''',
+  '''^Strings/[^/]+\.xaml$''',
+  '''^validation/benchmarks/''',
+  '''^KillerPDF\.Tests/''',
+]

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A VSTest wrapper around the tests/PdfCore harness, for mutation testing only.
+
+    Stryker.NET finds its killing tests through a test framework, and the harness is a plain console
+    exe that prints PASS/FAIL, so Stryker cannot drive it directly. This project references the
+    harness (which compiles the real Services/*.cs files in) and runs it as a child process (the DjVu
+    checks re-launch the harness exe, which an in-process call would break) as one test that fails on a
+    non-zero exit code or a missing ALL PASS. A mutant is killed when any harness check fails.
+
+    Used only by .forgejo/workflows/mutation.yml via stryker-config.json. Nothing here ships, and it
+    is not part of TDPdf.sln. Never run mutation on m4 (fleet quality standard, section 3).
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <ProjectReference Include="..\PdfCore\PdfCore.Tests.csproj" />
+  </ItemGroup>
+
+</Project>
