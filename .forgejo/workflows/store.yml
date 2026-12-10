@@ -18,6 +18,10 @@ on:
       tag:
         description: Release tag to publish, e.g. v2.0.1.0
         required: true
+      dry_run:
+        description: "true = verify the release exe and read the Store submission, change nothing (no blob copy, no submit)"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -60,6 +64,7 @@ jobs:
 
       - name: Copy the installer to a direct-download URL
         id: storeurl
+        if: github.event.inputs.dry_run != 'true'
         run: |
           set -euo pipefail
           URL="https://tdpdfreleases.blob.core.windows.net/releases/${TAG}/TDPdf-${TAG}-win-x64.exe"
@@ -89,5 +94,6 @@ jobs:
           MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
           MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
           MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
-          STORE_URL: ${{ steps.storeurl.outputs.url }}
-        run: python3 build/store/publish-store.py "$STORE_URL"
+          STORE_URL: ${{ steps.storeurl.outputs.url || format('https://tdpdfreleases.blob.core.windows.net/releases/{0}/TDPdf-{0}-win-x64.exe', inputs.tag) }}
+          DRY: ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+        run: python3 build/store/publish-store.py "$STORE_URL" $DRY
