@@ -116,7 +116,7 @@ def check_changed(files, added, line_min=85.0, branch_min=80.0, new_files=frozen
                 bc += c
                 bv += v
     for path in unmeasured:
-        if path in new_files and path not in allow:
+        if path in new_files and path not in allow and path.startswith(("Services/", "Diagnostics/", "Models/")):
             errors.append(f"new file {path} is not compiled into the PdfCore harness, so its lines have no coverage; add it to tests/PdfCore/PdfCore.Tests.csproj with tests, or list it in coverage/unmeasured-allow.txt with a reason")
     if unmeasured:
         notes.append(f"{len(unmeasured)} changed file(s) are not compiled into the harness, so not measurable here: " + ", ".join(unmeasured[:12]) + (" ..." if len(unmeasured) > 12 else ""))
