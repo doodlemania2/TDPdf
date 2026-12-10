@@ -1,0 +1,4 @@
+# Files that are NEW in a push, live under Services/, Diagnostics/ or Models/, and are deliberately not compiled
+# into the tests/PdfCore harness (so the changed-line coverage gate cannot measure them). One repo-relative path
+# per line; text after # is the reason. Empty today: new logic goes into the harness with tests. A WPF window
+# or other UI-only file belongs here only with a reason that says why the harness cannot compile it.

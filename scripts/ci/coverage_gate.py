@@ -8,8 +8,10 @@
 
   changed  <cobertura.xml> <base-sha> [--head HEAD] [--line-min 85] [--branch-min 80]
       Lines added or changed between base-sha and head, in files the harness measures, need
-      85% line and 80% branch coverage. Files the harness does not compile in (WPF windows and
-      the like) cannot be measured here and are listed, never failed.
+      85% line and 80% branch coverage. Renames count as changes. A modified Services/Diagnostics/Models file the
+      harness does not compile in (WPF windows and the like) cannot be measured here and is listed, not failed.
+      A NEW such file FAILS unless it is listed in coverage/unmeasured-allow.txt (--allow FILE): new logic must
+      be testable by the harness or be named as an exception, with a reason, in a reviewed change.
 
   --self-test
       Proves each gate goes red (a gate that cannot fail is not a gate).
@@ -93,7 +95,7 @@ def added_lines(diff_text):
     return out
 
 
-def check_changed(files, added, line_min=85.0, branch_min=80.0):
+def check_changed(files, added, line_min=85.0, branch_min=80.0, new_files=frozenset(), allow=frozenset()):
     """Return (errors, notes, summary)."""
     errors, notes = [], []
     lc = lv = bc = bv = 0
@@ -113,6 +115,9 @@ def check_changed(files, added, line_min=85.0, branch_min=80.0):
                 lc += 1 if hits > 0 else 0
                 bc += c
                 bv += v
+    for path in unmeasured:
+        if path in new_files and path not in allow:
+            errors.append(f"new file {path} is not compiled into the PdfCore harness, so its lines have no coverage; add it to tests/PdfCore/PdfCore.Tests.csproj with tests, or list it in coverage/unmeasured-allow.txt with a reason")
     if unmeasured:
         notes.append(f"{len(unmeasured)} changed file(s) are not compiled into the harness, so not measurable here: " + ", ".join(unmeasured[:12]) + (" ..." if len(unmeasured) > 12 else ""))
     lp = 100.0 * lc / lv if lv else 100.0
@@ -122,6 +127,15 @@ def check_changed(files, added, line_min=85.0, branch_min=80.0):
     if bp < branch_min:
         errors.append(f"changed-branch coverage {bp:.1f}% ({bc}/{bv}) is under {branch_min}%")
     return errors, notes, f"changed lines: {lc}/{lv} covered ({lp:.1f}%), branches {bc}/{bv} ({bp:.1f}%)"
+
+
+def read_allow(lines):
+    out = set()
+    for ln in lines:
+        ln = ln.split("#", 1)[0].strip()
+        if ln:
+            out.add(ln)
+    return out
 
 
 def git(*args):
@@ -161,6 +175,13 @@ def self_test():
     expect("changed-branch gate goes red at 25% branch coverage", len(e) == 1)
     e, n, _ = check_changed({}, {"Services/New.cs": {1, 2}, "tests/PdfCore/T.cs": {1}})
     expect("a Services file the harness does not compile is reported, not failed", not e and len(n) == 1)
+    e, _, _ = check_changed({}, {"Services/New.cs": {1}}, new_files={"Services/New.cs"})
+    expect("a NEW unmeasured Services file goes red", len(e) == 1)
+    e, _, _ = check_changed({}, {"Services/New.cs": {1}}, new_files={"Services/New.cs"}, allow={"Services/New.cs"})
+    expect("a NEW unmeasured file passes when allowlisted", not e)
+    e, _, _ = check_changed({}, {"Services/Old.cs": {1}}, new_files=set())
+    expect("a MODIFIED unmeasured file stays a note", not e)
+    expect("allowlist parser skips comments and blanks", read_allow(["# c", "", "Services/A.cs  # why", "  Services/B.cs"]) == {"Services/A.cs", "Services/B.cs"})
     e, _, s = check_changed(files, {"README.md": {1}})
     expect("a change with no measurable lines passes", not e and "0/0" in s)
     print("self-test:", "FAILED" if fails else "ok")
@@ -199,11 +220,19 @@ def main(argv):
             print("New branch or forced push: no base to diff against, changed-line gate skipped.")
             return 0
         try:
-            diff = git("diff", "-U0", "--no-color", "--diff-filter=AM", f"{base}", head, "--", "*.cs")
+            diff = git("diff", "-U0", "--no-color", "--diff-filter=AMR", f"{base}", head, "--", "*.cs")
+            status = git("diff", "--name-status", "--diff-filter=AMR", f"{base}", head, "--", "*.cs")
         except subprocess.CalledProcessError as e:
             print(f"::error::cannot diff {base}..{head}: {e.stderr.strip()}")
             return 2
-        errors, notes, summary = check_changed(files, added_lines(diff), lmin, bmin)
+        new_files = {ln.split("\t", 1)[1] for ln in status.splitlines() if ln.startswith("A\t")}
+        allow_path = opts[opts.index("--allow") + 1] if "--allow" in opts else "coverage/unmeasured-allow.txt"
+        try:
+            with open(allow_path, encoding="utf-8") as f:
+                allow = read_allow(f.read().splitlines())
+        except FileNotFoundError:
+            allow = set()
+        errors, notes, summary = check_changed(files, added_lines(diff), lmin, bmin, new_files, allow)
         print(summary)
     for n in notes:
         print("note: " + n)
