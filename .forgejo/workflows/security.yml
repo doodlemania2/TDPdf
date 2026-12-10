@@ -1,0 +1,167 @@
+name: security
+
+# Secret, dependency and vulnerability scans (fleet quality standard, section 4).
+#
+# Triggers: a push to main, a weekly run (Monday 07:43 UTC, so new advisories against unchanged code are
+# caught), and a manual run. NOT pull_request, NOT dependabot (fleet rule).
+#
+#   gitleaks   the commits a push adds (a weekly or manual run scans the whole history). Binary pinned by
+#              version and SHA-256. Findings are redacted in the log. Config: .gitleaks.toml.
+#   packages   `dotnet list package --vulnerable --include-transitive` on every project; ANY hit fails, and so does
+#              a feed that did not answer (NU1900), because a scan that could not run proves nothing.
+#   osv        OSV-Scanner over the NuGet dependency graph (lockfiles generated on the runner, never committed).
+#              Any finding fails. To accept one, add it to osv-scanner.toml with a reason and an expiry date.
+#
+# The licence of a dependency is checked by build/generate-third-party-notices.ps1 (see CLAUDE.md), not here.
+#
+# Pinned tool downloads: the version and the SHA-256 below are the contract. To bump a tool, change both in one
+# commit, taking the new hash from the project's published checksums (gitleaks) or from the release asset you
+# downloaded and read (osv-scanner publishes none for the bare binary).
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '43 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  EnableWindowsTargeting: 'true'
+  GITLEAKS_VERSION: '8.30.1'
+  GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'   # gitleaks_8.30.1_linux_x64.tar.gz
+  OSV_VERSION: '2.7.1'
+  OSV_SHA256: 'fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8'         # osv-scanner_linux_amd64
+
+jobs:
+  gitleaks:
+    name: Secret scan (gitleaks)
+    runs-on: tdp-linux
+    timeout-minutes: 20
+    env:
+      BEFORE: ${{ github.event.before }}
+      EVENT: ${{ github.event_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+
+      # A push scans only the commits it added; a weekly or manual run scans the whole history. gitleaks exits
+      # non-zero on a finding, and --redact keeps the secret out of the log.
+      - name: Scan
+        run: |
+          set -euo pipefail
+          opts=()
+          if [ "$EVENT" = push ] && [[ -n "${BEFORE:-}" ]] && ! [[ "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE" 2>/dev/null; then
+            opts+=(--log-opts "${BEFORE}..${GITHUB_SHA}")
+            echo "Scanning commits ${BEFORE:0:7}..${GITHUB_SHA:0:7}"
+          else
+            echo "Scanning the full history"
+          fi
+          "$RUNNER_TEMP/gitleaks/gitleaks" detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1 "${opts[@]}"
+
+  packages:
+    name: Vulnerable packages (dotnet list)
+    runs-on: tdp-linux
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: dotnet list package --vulnerable --include-transitive
+        run: |
+          set -euo pipefail
+          status=0
+          for proj in TDPdf.csproj tests/PdfCore/PdfCore.Tests.csproj third_party/PdfSharpCore/PdfSharpCore.csproj; do
+            echo "::group::$proj"
+            dotnet list "$proj" package --vulnerable --include-transitive 2>&1 | tee "$RUNNER_TEMP/vuln.txt"
+            echo "::endgroup::"
+            # The command exits 0 even when it finds something, so read its output. Anything other than the
+            # explicit all-clear is a failure: a vulnerable package, or NU1900 (the feed did not answer).
+            if grep -q "has the following vulnerable packages" "$RUNNER_TEMP/vuln.txt"; then
+              echo "::error::$proj has vulnerable packages (see the log above)"; status=1
+            elif grep -q "NU1900" "$RUNNER_TEMP/vuln.txt" || ! grep -q "has no vulnerable packages" "$RUNNER_TEMP/vuln.txt"; then
+              echo "::error::$proj: no clean answer from the NuGet vulnerability feed"; status=1
+            fi
+          done
+          exit $status
+
+  osv:
+    name: OSV-Scanner
+    runs-on: tdp-linux
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install OSV-Scanner (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+
+      # The repo has no NuGet lockfiles (and should not grow them just for this). Generating them on the runner
+      # gives OSV the resolved graph, transitive packages included. They are never committed.
+      - name: Generate lockfiles
+        run: |
+          set -euo pipefail
+          for proj in TDPdf.csproj tests/PdfCore/PdfCore.Tests.csproj; do
+            dotnet restore "$proj" -p:RestorePackagesWithLockFile=true --force-evaluate -v q
+          done
+          find . -name packages.lock.json -not -path './node_modules/*' | sort
+
+      - name: Scan
+        run: |
+          set -euo pipefail
+          # An empty lockfile list would "scan" nothing and pass, so insist on at least the three.
+          n=$(find . -name packages.lock.json | wc -l)
+          [ "$n" -ge 3 ] || { echo "::error::expected 3 lockfiles, found $n"; exit 1; }
+          args=()
+          while IFS= read -r f; do args+=(-L "$f"); done < <(find . -name packages.lock.json | sort)
+          "$RUNNER_TEMP/osv-scanner" scan source "${args[@]}"
+
+  # One check that always reports.
+  security-ok:
+    name: security-ok
+    if: always()
+    needs: [gitleaks, packages, osv]
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a needed job ended '$r'"; exit 1; }
+          done
