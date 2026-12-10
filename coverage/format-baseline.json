@@ -1,5 +1,6 @@
 {
   "_about": "Ratchet for `dotnet format whitespace --verify-no-changes` on TDPdf.csproj (scripts/ci/format_gate.py). The tree was not format-clean when the gate was added, and reformatting it was out of scope, so the count of findings may not rise and the baseline only falls. Lower it when a change cleans files up.",
   "measured": "2026-12-10, dotnet 10.0.401, 101 files",
+  "sdk": "10.0.401",
   "whitespace": 2503
 }
