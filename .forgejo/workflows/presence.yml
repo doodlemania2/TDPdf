@@ -1,10 +1,12 @@
-# Tells the TDPdf sites to rebuild on every push to main (fleet presence standard, requirement 7).
+# Tells the TDPdf site to rebuild on every push to main (fleet presence standard, requirement 7).
 #
 # Forgejo 15 resolves the owner of a cross-repo job-level `uses:` as a user, and doodlemania2 is an
 # org, so the shared fleet-presence-dispatch workflow cannot be called from here. This does what it
-# does with plain steps (the same shape chores uses): start each site workflow that listens for the
-# app through the Forgejo API,
-#   POST /api/v1/repos/doodlemania2/tdpdf-site/actions/workflows/<file>/dispatches  {"ref":"main"}
+# does with plain steps (the same shape chores uses): start the one site workflow that listens for the
+# app, site.yml, through the Forgejo API,
+#   POST /api/v1/repos/doodlemania2/tdpdf-site/actions/workflows/site.yml/dispatches  {"ref":"main"}
+# Only site.yml: signing.yml belongs to documenso, and docs.yml runs in strict mode when dispatched, so neither is
+# started from here (the site's own schedule picks docs up).
 # using SOCIALS_TOKEN (a Forgejo token with write on the site repo). The site works out for itself
 # what changed from presence/features.json and the latest release, so no inputs are sent.
 #
@@ -42,7 +44,7 @@ jobs:
             echo "::warning::SOCIALS_TOKEN is not set; tdpdf-site was not told. Its scheduled run picks this up."
             exit 0
           fi
-          for wf in site.yml docs.yml signing.yml; do
+          for wf in site.yml; do
             # The token goes to curl through a config file on a pipe, never in argv (visible in the process list).
             code=$(curl -K <(printf 'header = "Authorization: token %s"\n' "${TOKEN}") -sS -o "${RUNNER_TEMP}/dispatch.out" -w '%{http_code}' --max-time 30 -X POST \
               -H "Content-Type: application/json" \

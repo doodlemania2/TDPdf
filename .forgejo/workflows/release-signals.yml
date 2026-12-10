@@ -37,6 +37,8 @@ concurrency:
 jobs:
   signals:
     # TDPdf is canonical on Forgejo, so this runs on our tdp-linux runner (the GitHub public-repo rule does not apply).
+    # The job holds SOCIALS_TOKEN, so it must not run for arbitrary branches a mirror or a push creates.
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: tdp-linux
     timeout-minutes: 5
     env:

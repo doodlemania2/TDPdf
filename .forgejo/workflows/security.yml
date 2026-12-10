@@ -15,8 +15,8 @@ name: security
 # The licence of a dependency is checked by build/generate-third-party-notices.ps1 (see CLAUDE.md), not here.
 #
 # Pinned tool downloads: the version and the SHA-256 below are the contract. To bump a tool, change both in one
-# commit, taking the new hash from the project's published checksums (gitleaks) or from the release asset you
-# downloaded and read (osv-scanner publishes none for the bare binary).
+# commit, taking the new hash from the release's published checksum file (gitleaks_<v>_checksums.txt for gitleaks,
+# osv-scanner_SHA256SUMS for osv-scanner).
 
 on:
   push:
@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: security-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   DOTNET_NOLOGO: '1'
@@ -149,7 +149,7 @@ jobs:
           while IFS= read -r f; do args+=(-L "$f"); done < <(find . -name packages.lock.json | sort)
           "$RUNNER_TEMP/osv-scanner" scan source "${args[@]}"
 
-  # One check that always reports.
+  # A summary job that always reports (a push-time summary; there is no pull_request trigger).
   security-ok:
     name: security-ok
     if: always()

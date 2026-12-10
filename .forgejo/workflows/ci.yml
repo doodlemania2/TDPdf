@@ -14,7 +14,8 @@ name: ci
 #           need 85% line / 80% branch coverage; the gate scripts prove themselves red first.
 #   format  `dotnet format whitespace` findings may not rise above coverage/format-baseline.json (the tree is
 #           not format-clean today; this ratchets instead of reformatting 100 files).
-#   ci-ok   one check that always reports; a skipped or failed job above makes it red.
+#   ci-ok   one summary job that always reports; a skipped or failed job above makes it red. (This workflow has
+#           no pull_request trigger, so it is a push-time summary, not a PR check that branch protection can require.)
 #
 # Security scans (gitleaks, vulnerable packages, OSV) are in security.yml. Mutation is in mutation.yml.
 #
@@ -30,7 +31,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   DOTNET_NOLOGO: '1'
@@ -55,12 +56,14 @@ jobs:
           dotnet-version: '10.0.x'
 
       # --no-incremental: an incremental build skips CoreCompile and reports a false clean that hides every
-      # warning just introduced. -warnaserror turns any CS*/CA*/NU*/MSB* warning into a failed build.
+      # warning just introduced. -warnaserror turns any CS*/CA*/MSB* warning into a failed build. NU1900-NU1904 (a
+      # vulnerable package, or an unreachable audit feed) are kept as warnings here: security.yml owns that gate, and a
+      # new advisory published overnight must not turn an unrelated build red.
       - name: Restore
         run: dotnet restore TDPdf.csproj
 
       - name: Build (Release, --no-incremental, warnings are errors)
-        run: dotnet build TDPdf.csproj -c Release --no-restore --no-incremental -warnaserror
+        run: dotnet build TDPdf.csproj -c Release --no-restore --no-incremental -warnaserror -warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904
 
   test:
     name: Tests, coverage floors, changed-line coverage
@@ -88,6 +91,19 @@ jobs:
             $SUDO apt-get update -qq
             $SUDO apt-get install -y -qq fonts-dejavu-core
           fi
+
+      # The commit to diff against: the one before this push; for a manual run or a new branch (no usable `before`),
+      # the merge base with origin/main, so the checks below still run instead of skipping.
+      - name: Work out the base commit
+        run: |
+          set -euo pipefail
+          base="${BEFORE:-}"
+          if [[ -z "$base" ]] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then
+            base=$(git merge-base origin/main HEAD) || { echo "::error::no origin/main to diff against"; exit 1; }
+            echo "No usable 'before' commit; using the merge base with origin/main."
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "Base commit: $base"
 
       # The gates must go red before they are trusted to go green.
       - name: Gate self-tests
@@ -126,25 +142,13 @@ jobs:
           [ "$passed" -ge "$MIN_CHECKS" ] || { echo "::error::Only $passed checks ran; expected at least $MIN_CHECKS. A suite stopped running."; exit 1; }
 
       - name: Coverage floors (only rise)
-        run: |
-          set -euo pipefail
-          args=()
-          if [[ -n "${BEFORE:-}" ]] && ! [[ "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE" 2>/dev/null; then
-            args+=(--base-ref "$BEFORE")
-          fi
-          python3 -I scripts/ci/coverage_gate.py floors "$RUNNER_TEMP/coverage.cobertura.xml" coverage/floors.json "${args[@]}"
+        run: python3 -I scripts/ci/coverage_gate.py floors "$RUNNER_TEMP/coverage.cobertura.xml" coverage/floors.json --base-ref "$BASE"
 
       # Lines this push added or changed in files the harness measures: 85% line, 80% branch, whatever the totals
-      # are. Files the harness does not compile in (the WPF windows) cannot be measured here; they are listed.
-      # A manual run, or the first push of a branch, has no base to diff against and skips.
+      # are. Files the harness does not compile in (the WPF windows) cannot be measured here: modified ones are
+      # listed, NEW ones fail unless named in coverage/unmeasured-allow.txt.
       - name: Changed-line coverage (85 line / 80 branch)
-        run: |
-          set -euo pipefail
-          if [[ -z "${BEFORE:-}" ]] || [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
-            echo "No base commit for this run; the changed-line gate is skipped."
-            exit 0
-          fi
-          python3 -I scripts/ci/coverage_gate.py changed "$RUNNER_TEMP/coverage.cobertura.xml" "$BEFORE" --head "$GITHUB_SHA"
+        run: python3 -I scripts/ci/coverage_gate.py changed "$RUNNER_TEMP/coverage.cobertura.xml" "$BASE" --head "$GITHUB_SHA"
 
   format:
     name: Format ratchet
@@ -163,20 +167,34 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # `dotnet format ... --verify-no-changes` exits non-zero on ANY finding, and there are 2,503 in the tree today,
-      # so the exit code is ignored and format_gate.py compares the finding count with the baseline instead.
+      # The commit to diff against: the one before this push; for a manual run or a new branch (no usable `before`),
+      # the merge base with origin/main, so the checks below still run instead of skipping.
+      - name: Work out the base commit
+        run: |
+          set -euo pipefail
+          base="${BEFORE:-}"
+          if [[ -z "$base" ]] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then
+            base=$(git merge-base origin/main HEAD) || { echo "::error::no origin/main to diff against"; exit 1; }
+            echo "No usable 'before' commit; using the merge base with origin/main."
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "Base commit: $base"
+
+      # `dotnet format --verify-no-changes` exits 0 when clean and 2 with findings (and a report); there are 2,503
+      # findings in the tree today, so the gate compares the COUNT with the baseline. format_gate.py takes the exit
+      # code: any other code, or a failure with no report, fails the job. The SDK version is passed so a formatter
+      # change across SDK feature bands is named in the failure instead of looking like a regression.
       - name: dotnet format whitespace, count against the baseline
         run: |
           set -euo pipefail
           dotnet restore TDPdf.csproj
-          dotnet format whitespace TDPdf.csproj --verify-no-changes --no-restore --report "$RUNNER_TEMP/fmt" || true
-          args=()
-          if [[ -n "${BEFORE:-}" ]] && ! [[ "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE" 2>/dev/null; then
-            args+=(--base-ref "$BEFORE")
-          fi
-          python3 -I scripts/ci/format_gate.py "$RUNNER_TEMP/fmt" coverage/format-baseline.json "${args[@]}"
+          rc=0
+          dotnet format whitespace TDPdf.csproj --verify-no-changes --no-restore --report "$RUNNER_TEMP/fmt" || rc=$?
+          python3 -I scripts/ci/format_gate.py "$RUNNER_TEMP/fmt" coverage/format-baseline.json \
+            --exit-code "$rc" --sdk "$(dotnet --version)" --base-ref "$BASE"
 
-  # One check that always reports, so branch protection can require it. A skipped or failed job counts as red.
+  # A summary job that always reports on the push; a skipped or failed needed job makes it red. There is no
+  # pull_request trigger, so this is not a required PR check.
   ci-ok:
     name: ci-ok
     if: always()
