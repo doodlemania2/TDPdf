@@ -153,7 +153,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-          path: ci-main
+          path: .ci-main
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             build/ci
             build/store
@@ -279,7 +280,7 @@ jobs:
           # specify the Azure API access token"), so trade the job's OIDC identity for one here and
           # hand Jsign `--storepass env:AZSIGN_TOKEN`, which keeps the token off the command line
           # and out of `ps`. It lives about an hour, far longer than one signature takes.
-          AZSIGN_TOKEN="$(ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://codesigning.azure.net/.default)"
+          AZSIGN_TOKEN="$(.ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://codesigning.azure.net/.default)"
           : "${AZSIGN_TOKEN:?could not get an Artifact Signing token for SIGN_CLIENT_ID}"
           echo "::add-mask::$AZSIGN_TOKEN"
           export AZSIGN_TOKEN
@@ -371,7 +372,7 @@ jobs:
           set -euo pipefail
           FILE="dist/TDPdf-${TAG}-win-x64.exe"
           URL="https://tdpdfreleases.blob.core.windows.net/releases/${TAG}/TDPdf-${TAG}-win-x64.exe"
-          TOKEN="$(ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
+          TOKEN="$(.ci-main/build/ci/azure-oidc-token.sh "$SIGN_TENANT_ID" "$SIGN_CLIENT_ID" https://storage.azure.com/.default)"
           : "${TOKEN:?could not get a storage token for SIGN_CLIENT_ID}"
           echo "::add-mask::$TOKEN"
           # One Put Blob (allowed up to 5000 MiB on this API version). A re-run overwrites the
@@ -409,7 +410,7 @@ jobs:
           STORE_URL: ${{ steps.storeurl.outputs.url }}
         # Repoints the existing package's installer URL, commits, waits for readiness, submits.
         # Calls the Store submission API directly; see the script for why not the msstore CLI.
-        run: python3 ci-main/build/store/publish-store.py "$STORE_URL"
+        run: python3 .ci-main/build/store/publish-store.py "$STORE_URL"
 
       - name: Note why the Store step was skipped
         if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed != 'true'
