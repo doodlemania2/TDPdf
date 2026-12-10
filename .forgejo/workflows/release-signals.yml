@@ -1,0 +1,137 @@
+# release-signals: the CI half of the release checklist (tdp-house-rules section 9). From
+# tdp-agent-skills templates/release-signals; only the env block and runs-on differ. TDPdf's major tags are v3.0.0.0 style.
+#
+# WHERE IT GOES (it only ever runs on Forgejo, so no Forgejo token ever sits on GitHub):
+#   - App repo on Forgejo:            .github/workflows/release-signals.yml   (next to its other workflows)
+#   - App repo on GitHub (public or
+#     private), via its Forgejo pull mirror: .forgejo/workflows/release-signals.yml
+#     GitHub ignores .forgejo/. Forgejo runs ONLY .forgejo/workflows when that folder exists, so the mirror runs
+#     this file and none of the repo's GitHub CI. K3s then sets SOCIALS_TOKEN on the mirror and turns its Actions on.
+#
+# 1. A push to the trunk that turns a feature `ready` in presence/features.json starts TDPPublic's
+#    social-feature-shipped workflow, which opens a draft post in its running list (social/library.json).
+# 2. A new MAJOR release tag (v3.0.0 after v2.x) opens one "socials: <property> vN.0.0" issue in TDPPublic (majors go
+#    ONLY through the issue; social-feature-shipped takes feature ids) and, if SITE_REPO is set, one
+#    "release-sync: vN.0.0" issue in the site repo. TDPPublic gets no Forgejo notifications: the agent that cut the
+#    tag also types the one-line socials note into the TDPPublic pane.
+#
+# It never posts anything, never turns a push red (a failed call warns), and runs only on trunk pushes and tags,
+# so Dependabot PRs never start it. SOCIALS_TOKEN is provided by K3s (Forgejo bot tdp-signals, OpenBao
+# secret/infra/release-signals-token); never put it on a GitHub repo.
+name: release-signals
+
+on:
+  push:
+    branches: [main]          # your trunk
+    tags: ['v*']
+  create:                     # a pull mirror may report a synced tag only as a create event; issues de-duplicate
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-signals-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signals:
+    # TDPdf is canonical on Forgejo, so this runs on our tdp-linux runner (the GitHub public-repo rule does not apply).
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    env:
+      PROPERTY: tdpdf                         # id in TDPPublic social/products.json and features.schema.json
+      SITE_REPO: doodlemania2/tdpdf-site      # owner/name on Forgejo; '' to skip
+      FORGEJO_API: https://git.cluster.thedoodleproject.net/api/v1
+      SOCIALS_REPO: doodlemania2/TDPPublic
+      TOKEN: ${{ secrets.SOCIALS_TOKEN }}           # provided by K3s on Forgejo only
+      BEFORE: ${{ github.event.before }}
+      SHA: ${{ github.sha }}
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+      APP_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Work out what to announce
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          shipped=''; details='[]'; major=''
+          if [ "$REF_TYPE" = branch ] && [ -f presence/features.json ] && [ -n "$BEFORE" ] \
+             && ! [[ "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE" 2>/dev/null; then
+            git show "$BEFORE:presence/features.json" > "$RUNNER_TEMP/old.json" 2>/dev/null || echo '{"features":[]}' > "$RUNNER_TEMP/old.json"
+            # shipped_details is REQUIRED by TDPPublic (TDPPublic #59): a non-empty JSON array of {id, name, summary,
+            # audiences}, one per id in features_shipped. Ids and details come from the same list, so they always match.
+            # A feature without a name or summary is left out with a warning (TDPPublic could not draft a post for it).
+            out=$(node -e '
+              const fs=require("fs");
+              const ready=(f)=>new Set((JSON.parse(fs.readFileSync(f,"utf8")).features||[]).filter(x=>x.status==="ready").map(x=>x.id));
+              const was=ready(process.argv[1]);
+              const fresh=(JSON.parse(fs.readFileSync("presence/features.json","utf8")).features||[]).filter(x=>x.status==="ready"&&!was.has(x.id));
+              const ok=(x)=>/^[a-z0-9_-]+$/.test(x.id||"")&&typeof x.name==="string"&&x.name.trim()&&typeof x.summary==="string"&&x.summary.trim();
+              for (const x of fresh.filter(x=>!ok(x))) console.log("::warning::feature "+JSON.stringify(x.id)+" turned ready without an id, name or summary; not announced");
+              const now=fresh.filter(ok);
+              fs.writeFileSync(process.argv[2],JSON.stringify({ids:now.map(x=>x.id).join(","),details:now.map(({id,name,summary,audiences})=>({id,name,summary,audiences:Array.isArray(audiences)?audiences:[]}))}));
+            ' "$RUNNER_TEMP/old.json" "$RUNNER_TEMP/shipped.json")
+            [ -z "$out" ] || echo "$out"
+            shipped=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).ids)' "$RUNNER_TEMP/shipped.json")
+            details=$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).details))' "$RUNNER_TEMP/shipped.json")
+          fi
+          if [ "$REF_TYPE" = tag ] && [[ "$REF_NAME" =~ ^v([0-9]+)\.0\.0(\.0)?$ ]]; then
+            n="${BASH_REMATCH[1]}"
+            # grep exits 1 on the first v* tag; with pipefail that would fail the step, so tolerate it
+            prev=$(git tag -l 'v*' | { grep -vx "$REF_NAME" || true; } | sed -nE 's/^v([0-9]+)\..*/\1/p' | sort -n | tail -1)
+            if [ -z "$prev" ] || [ "$n" -gt "$prev" ]; then major="$REF_NAME"; fi
+          fi
+          echo "shipped=$shipped" >> "$GITHUB_OUTPUT"
+          { echo "details<<EOF_DETAILS"; echo "$details"; echo "EOF_DETAILS"; } >> "$GITHUB_OUTPUT"
+          echo "major=$major" >> "$GITHUB_OUTPUT"
+          echo "Features newly ready: ${shipped:-none}. New major release: ${major:-none}."
+
+      - name: Feature shipped -> TDPPublic social-feature-shipped
+        if: steps.plan.outputs.shipped != ''
+        shell: bash
+        env:
+          SHIPPED: ${{ steps.plan.outputs.shipped }}
+          DETAILS: ${{ steps.plan.outputs.details }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::warning::No SOCIALS_TOKEN (ask K3s). Message the TDPPublic session: socials: $PROPERTY $SHIPPED"; exit 0; }
+          # Never dispatch without shipped_details: TDPPublic fails a run whose shipped_details is missing or empty.
+          node -e 'const d=JSON.parse(process.env.DETAILS||"null"); const ids=process.env.SHIPPED.split(",");
+            if(!Array.isArray(d)||!d.length||d.length!==ids.length||d.some((x,i)=>x.id!==ids[i]))process.exit(1)' \
+            || { echo "::warning::shipped_details does not match features_shipped ($SHIPPED); not dispatching. Message the TDPPublic session: socials: $PROPERTY $SHIPPED"; exit 0; }
+          body=$(node -e 'process.stdout.write(JSON.stringify({ref:"main",inputs:{property:process.env.PROPERTY,repo:process.env.APP_REPO,sha:process.env.SHA,features_shipped:process.env.SHIPPED,shipped_details:process.env.DETAILS}}))')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+            -H @<(printf 'Authorization: token %s' "$TOKEN") -H 'Content-Type: application/json' \
+            "$FORGEJO_API/repos/$SOCIALS_REPO/actions/workflows/social-feature-shipped.yml/dispatches" -d "$body" || true)
+          case "$code" in 2*) echo "Started social-feature-shipped for $SHIPPED." ;;
+            *) echo "::warning::social-feature-shipped dispatch answered $code. Message the TDPPublic session: socials: $PROPERTY $SHIPPED" ;; esac
+
+      - name: Major release -> issues in TDPPublic and the site repo
+        if: steps.plan.outputs.major != ''
+        shell: bash
+        env:
+          MAJOR: ${{ steps.plan.outputs.major }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::warning::No SOCIALS_TOKEN (ask K3s). Message the TDPPublic session: socials: $PROPERTY $MAJOR"; exit 0; }
+          open_issue() { # repo title body; skips if an open issue already has the title
+            local repo="$1" title="$2" text="$3" q
+            q=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$title")
+            if curl -fsS -H @<(printf 'Authorization: token %s' "$TOKEN") \
+                "$FORGEJO_API/repos/$repo/issues?state=open&type=issues&q=$q&limit=5" | grep -qF "\"title\":\"$title\""; then
+              echo "$repo already has \"$title\"."; return 0; fi
+            node -e 'process.stdout.write(JSON.stringify({title:process.argv[1],body:process.argv[2]}))' "$title" "$text" |
+              curl -sS -o /dev/null -w "$repo issue: %{http_code}\n" --max-time 30 -X POST \
+                -H @<(printf 'Authorization: token %s' "$TOKEN") -H 'Content-Type: application/json' \
+                --data-binary @- "$FORGEJO_API/repos/$repo/issues" || echo "::warning::could not open an issue in $repo"
+          }
+          open_issue "$SOCIALS_REPO" "socials: $PROPERTY $MAJOR" \
+            "$APP_REPO tagged $MAJOR, a new major version (commit ${SHA:0:7}). Add or refresh its post in social/library.json and check the software page. Facts come from the live site and changelog."
+          if [ -n "$SITE_REPO" ]; then
+            open_issue "$SITE_REPO" "release-sync: $MAJOR" \
+              "$APP_REPO tagged $MAJOR, a new major version. Changelog entry (public-changelog-draft), feature pages, docs, screenshots and videos (presence-media-refresh). Ride the next deploy-intent push."
+          fi
