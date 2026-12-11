@@ -275,6 +275,15 @@ internal static class MergeTests
         return string.Join(" ", list.Select(x => $"{new string('>', x.Item3)}{x.Item1}@{x.Item2}"));
     }
 
+    // Progress<T> posts to the thread pool, so a check made right after Merge can run before the
+    // reports arrive (flaky on a loaded runner). Report on the calling thread instead.
+    private sealed class SyncProgress : IProgress<string>
+    {
+        private readonly Action<string> _a;
+        public SyncProgress(Action<string> a) { _a = a; }
+        public void Report(string value) => _a(value);
+    }
+
     private static string PageTexts(string path)
     {
         using var pig = PigDoc.Open(path);
@@ -307,7 +316,7 @@ internal static class MergeTests
         // Straight through.
         string out1 = Path.Combine(tmp, "mf-out1.pdf");
         var seen = new List<string>();
-        var rep = PdfMerger.Merge(plan.Sources, plan.IncludedPages(), out1, new Progress<string>(seen.Add), CancellationToken.None);
+        var rep = PdfMerger.Merge(plan.Sources, plan.IncludedPages(), out1, new SyncProgress(seen.Add), CancellationToken.None);
         Check("merge: every page, in order", PageTexts(out1) == "A1 A2 A3 B1 B2 C1", PageTexts(out1));
         Check("merge: the report counts pages", rep.Pages == 6, $"{rep.Pages}");
         using (var d = PdfReader.Open(out1, PdfDocumentOpenMode.Import))
@@ -386,7 +395,7 @@ internal static class MergeTests
         for (int i = 0; i < 60; i++) many.AddSource(new MergeSource(many.NextSourceId(), $"c{i}", one.WorkPath, 1));
         int ticks = 0;
         string out6 = Path.Combine(tmp, "mf-many.pdf");
-        var rep6 = PdfMerger.Merge(many.Sources, many.IncludedPages(), out6, new Progress<string>(_ => ticks++), CancellationToken.None);
+        var rep6 = PdfMerger.Merge(many.Sources, many.IncludedPages(), out6, new SyncProgress(_ => ticks++), CancellationToken.None);
         Check("merge: sixty files merge", rep6.Pages == 60 && rep6.FileBookmarks == 60, $"{rep6.Pages}/{rep6.FileBookmarks}");
     }
 }
