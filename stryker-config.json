@@ -25,7 +25,6 @@
     "reporters": ["json", "html", "progress"],
     "thresholds": { "high": 90, "low": 75, "break": 0 },
     "concurrency": 4,
-    "break-on-initial-test-failure": true,
-    "skip-version-check": true
+    "break-on-initial-test-failure": true
   }
 }
