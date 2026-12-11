@@ -70,7 +70,10 @@ jobs:
           set -euo pipefail
           DOTNET_ROOT="$(dirname "$(readlink -f "$(command -v dotnet)")")"
           export DOTNET_ROOT
-          "$RUNNER_TEMP/tools/dotnet-stryker" --config-file stryker-config.json --output "$RUNNER_TEMP/stryker"
+          # From the test project's folder: the repo root holds TDPdf.sln, and Stryker then runs in solution
+          # context, which refuses test-projects. The harness project is found through the ProjectReference.
+          cd tests/PdfCoreStryker
+          "$RUNNER_TEMP/tools/dotnet-stryker" --config-file "$GITHUB_WORKSPACE/stryker-config.json" --output "$RUNNER_TEMP/stryker"
 
       - name: Upload the report (html + json)
         if: always()
