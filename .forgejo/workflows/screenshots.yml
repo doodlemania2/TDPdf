@@ -178,7 +178,8 @@ jobs:
       - name: Screen resolution
         shell: pwsh
         run: |
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          # VM 116 has no Set-DisplayResolution cmdlet; the capture job already checks the screen, so only set it where the cmdlet exists.
+          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) { Set-DisplayResolution -Width 1920 -Height 1080 -Force }
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 
