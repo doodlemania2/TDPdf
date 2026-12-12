@@ -12,8 +12,9 @@ name: mutation
 #
 # Cost: coverage-analysis is off (the harness runs as a child process and records no per-test coverage), so
 # every mutant runs the whole harness, about 12 s. All of Services/ would take 12-19 hours; the 12 files in
-# stryker-config.json are about 2,500 mutants, a few hours on 4 workers, well under the timeout. The first run
-# measures it; then set timeout-minutes to max(2 x slowest measured run + 15, 60) and grow the file list.
+# stryker-config.json were 1,552 tested mutants; run 30 (2026-12-12) hit the runner's 3 hour limit
+# unfinished, so the list is cut to 7 files (about 540 mutants). Queued for a sharded run: MergePlan, SpreadRows,
+# ContextMenuModel, MenuLayouts, PageRangeSpec. The next run measures it; then set timeout-minutes to max(2 x slowest measured run + 15, 60) and grow the file list.
 #
 # Not a push or pull_request job, so Dependabot never starts it. The report is kept as a run artifact.
 
@@ -39,7 +40,7 @@ jobs:
   stryker:
     name: Stryker.NET, curated Services files
     runs-on: tdp-linux
-    timeout-minutes: 480
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
