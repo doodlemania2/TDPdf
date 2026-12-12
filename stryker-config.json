@@ -1,24 +1,19 @@
 {
   "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-net/master/src/Stryker.Core/Stryker.Core/stryker-config.schema.json",
-  "_about": "Stryker.NET 5.2.0 on a curated set of 7 pure-logic files (of the 12 first picked: MergePlan, SpreadRows, ContextMenuModel, MenuLayouts and PageRangeSpec are queued for a sharded run; the first full run, 2026-12-12, tested 1,552 mutants and hit the runner's 3 hour limit unfinished). The 7 are under Services/ (fleet quality standard, section 3). The list is: MergePlan, SpreadRows, MarkArrange, ContextMenuModel, MenuLayouts, WindowPlacementMath, WindowFitMath, ZoomAnchorMath, PageRangeSpec, FilePathPolicy, SplitLayout, FlattenResolution: pure functions (no PDFium, no WPF) with dedicated harness suites, about 2,300 lines in all. coverage-analysis is off because the harness runs as a child process and records no per-test coverage, so every mutant runs the whole harness (about 12 s); the whole of Services/ would take 12-19 hours, this set a few hours. Grow the list one file at a time as the run time allows. Stryker runs from tests/PdfCoreStryker (TDPdf.sln in the repo root would force solution context, which forbids test-projects), so project is the harness project that test project references. The mutated project is the PdfCore harness, which compiles the real Services/*.cs files in; the killing tests are the harness itself, wrapped as one VSTest test in tests/PdfCoreStryker. Runs weekly from .forgejo/workflows/mutation.yml on tdp-linux (Fri 01:17 UTC). NEVER run it on m4. The tier starts report-only (break 0) until one full run has measured a score; then set break to about 5 points under it. Floors only rise.",
+  "_about": "PROBE (2026-12-12, run 33 tested 551 mutants in 7 files and had not finished after 2 h 30, so the real cost per mutant is unknown): 2 small files, dots reporter so each mutant prints, concurrency 2, to measure the time per mutant; grow the list once it is known. Earlier text: Stryker.NET 5.2.0 on a curated set of 7 pure-logic files (of the 12 first picked: MergePlan, SpreadRows, ContextMenuModel, MenuLayouts and PageRangeSpec are queued for a sharded run; the first full run, 2026-12-12, tested 1,552 mutants and hit the runner's 3 hour limit unfinished). The 7 are under Services/ (fleet quality standard, section 3). The list is: MergePlan, SpreadRows, MarkArrange, ContextMenuModel, MenuLayouts, WindowPlacementMath, WindowFitMath, ZoomAnchorMath, PageRangeSpec, FilePathPolicy, SplitLayout, FlattenResolution: pure functions (no PDFium, no WPF) with dedicated harness suites, about 2,300 lines in all. coverage-analysis is off because the harness runs as a child process and records no per-test coverage, so every mutant runs the whole harness (about 12 s); the whole of Services/ would take 12-19 hours, this set a few hours. Grow the list one file at a time as the run time allows. Stryker runs from tests/PdfCoreStryker (TDPdf.sln in the repo root would force solution context, which forbids test-projects), so project is the harness project that test project references. The mutated project is the PdfCore harness, which compiles the real Services/*.cs files in; the killing tests are the harness itself, wrapped as one VSTest test in tests/PdfCoreStryker. Runs weekly from .forgejo/workflows/mutation.yml on tdp-linux (Fri 01:17 UTC). NEVER run it on m4. The tier starts report-only (break 0) until one full run has measured a score; then set break to about 5 points under it. Floors only rise.",
   "stryker-config": {
     "project": "PdfCore.Tests.csproj",
     "configuration": "Release",
     "test-runner": "vstest",
     "coverage-analysis": "off",
     "mutate": [
-      "**/Services/MarkArrange.cs",
-      "**/Services/WindowPlacementMath.cs",
       "**/Services/WindowFitMath.cs",
-      "**/Services/ZoomAnchorMath.cs",
-      "**/Services/FilePathPolicy.cs",
-      "**/Services/SplitLayout.cs",
-      "**/Services/FlattenResolution.cs"
+      "**/Services/SplitLayout.cs"
     ],
     "mutation-level": "Standard",
-    "reporters": ["json", "html", "progress"],
+    "reporters": ["json", "html", "dots"],
     "thresholds": { "high": 90, "low": 75, "break": 0 },
-    "concurrency": 4,
+    "concurrency": 2,
     "break-on-initial-test-failure": true
   }
 }
