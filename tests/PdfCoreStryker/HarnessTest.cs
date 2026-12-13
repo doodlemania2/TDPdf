@@ -35,7 +35,10 @@ public class HarnessTest
             p.Kill(entireProcessTree: true);
             Assert.Fail("the PdfCore harness did not finish in 10 minutes");
         }
-        var tail = string.Join('\n', stdout.Split('\n').TakeLast(15)) + "\n" + stderr.Result;
+        // Name every failed check first: a failure in the middle of 3,600 lines never reaches the tail.
+        var lines = stdout.Split('\n');
+        var failed = string.Join('\n', lines.Where(l => l.Contains("FAIL")).Take(20));
+        var tail = failed + "\n---\n" + string.Join('\n', lines.TakeLast(15)) + "\n" + stderr.Result;
         Assert.True(p.ExitCode == 0 && stdout.Contains("ALL PASS"), "the PdfCore harness failed:\n" + tail);
     }
 }
