@@ -10,6 +10,8 @@ name: mutation
 # Weekly slot: Friday 01:17 UTC (quality-adoption.md: one property per slot), plus manual runs.
 # Runs on tdp-linux (doodlemanage / doodledeutsch). NEVER on m4, never on the k3s cluster.
 #
+# Measured 2026-12-12: the wrapped harness takes about 2 min 17 s per run (not 12 s), so a mutant costs about 2.3 min and concurrency 2 tests about 50 an hour; prep (build, baseline, Stryker compile) takes about 45 min before the first mutant. The job timer includes all of it.
+#
 # Cost: coverage-analysis is off (the harness runs as a child process and records no per-test coverage), so
 # every mutant runs the whole harness, about 12 s. All of Services/ would take 12-19 hours; the 12 files in
 # stryker-config.json were 1,552 tested mutants; run 30 (2026-12-12) hit the runner's 3 hour limit
@@ -40,7 +42,7 @@ jobs:
   stryker:
     name: Stryker.NET, curated Services files
     runs-on: tdp-linux
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -74,6 +76,7 @@ jobs:
           # From the test project's folder: the repo root holds TDPdf.sln, and Stryker then runs in solution
           # context, which refuses test-projects. The harness project is found through the ProjectReference.
           cd tests/PdfCoreStryker
+          echo "Stryker starts at $(date -u +%H:%M:%SZ); the job timer started earlier (checkout, baseline test and build use the first ~30 min)"
           "$RUNNER_TEMP/tools/dotnet-stryker" --config-file "$GITHUB_WORKSPACE/stryker-config.json" --output "$RUNNER_TEMP/stryker"
 
       - name: Upload the report (html + json)
