@@ -285,7 +285,9 @@ StampTests.Run(Check, tmp);
 WatermarkTests.Run(Check, tmp);
 UpdateCheckTests.Run(Check);
 EpubTests.Run(Check, tmp);
-DjvuTests.Run(Check, tmp);
+// The DjVu checks start this exe as a worker (Environment.ProcessPath); the Stryker wrapper runs the harness
+// inside the test host, where that path is the host, so it sets PDFCORE_SKIP_DJVU=1 (no mutated file is DjVu code).
+if (Environment.GetEnvironmentVariable("PDFCORE_SKIP_DJVU") != "1") DjvuTests.Run(Check, tmp);
 PictureTests.Run(Check, tmp);
 
 Console.WriteLine();

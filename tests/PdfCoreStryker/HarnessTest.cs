@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Xunit;
 
 namespace PdfCoreStryker;
@@ -29,27 +28,32 @@ public class HarnessTest
                 "Stryker is running but " + dll + " has no MutantControl type, so the child would run the UNMUTATED build (size " + bytes.Length + ").");
         }
 
-        var psi = new ProcessStartInfo(Environment.ProcessPath ?? "dotnet")
+        // In-process, on purpose. Stryker hands the active mutant to the test host by reflection on the
+        // mutated assembly's MutantControl; a child process never sees it (run 63, 2026-12-14: the mutated
+        // dll loaded in the child, yet 0 of 91 mutants were killed). The DjVu checks need a separate worker
+        // exe, so they are skipped here; none of the files under mutation is DjVu code.
+        Environment.SetEnvironmentVariable("PDFCORE_SKIP_DJVU", "1");
+        var oldDir = Directory.GetCurrentDirectory();
+        var oldOut = Console.Out;
+        var sw = new StringWriter();
+        int exit;
+        try
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            WorkingDirectory = AppContext.BaseDirectory,
-        };
-        psi.ArgumentList.Add(dll);
-
-        using var p = Process.Start(psi) ?? throw new InvalidOperationException("could not start the harness");
-        var stderr = p.StandardError.ReadToEndAsync();
-        var stdout = p.StandardOutput.ReadToEnd();
-        if (!p.WaitForExit(TimeSpan.FromMinutes(10)))
-        {
-            p.Kill(entireProcessTree: true);
-            Assert.Fail("the PdfCore harness did not finish in 10 minutes");
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            Console.SetOut(sw);
+            var entry = System.Reflection.Assembly.Load("PdfCore.Tests").EntryPoint ?? throw new InvalidOperationException("no harness entry point");
+            exit = (int)(entry.Invoke(null, new object[] { Array.Empty<string>() }) ?? 1);
         }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Directory.SetCurrentDirectory(oldDir);
+        }
+        var stdout = sw.ToString();
         // Name every failed check first: a failure in the middle of 3,600 lines never reaches the tail.
         var lines = stdout.Split('\n');
         var failed = string.Join('\n', lines.Where(l => l.Contains("FAIL")).Take(20));
-        var tail = failed + "\n---\n" + string.Join('\n', lines.TakeLast(15)) + "\n" + stderr.Result;
-        Assert.True(p.ExitCode == 0 && stdout.Contains("ALL PASS"), "the PdfCore harness failed:\n" + tail);
+        var tail = failed + "\n---\n" + string.Join('\n', lines.TakeLast(15));
+        Assert.True(exit == 0 && stdout.Contains("ALL PASS"), "the PdfCore harness failed:\n" + tail);
     }
 }
