@@ -18,6 +18,17 @@ public class HarnessTest
         var dll = Path.Combine(AppContext.BaseDirectory, "PdfCore.Tests.dll");
         Assert.True(File.Exists(dll), "PdfCore.Tests.dll is missing from the test output folder.");
 
+        // Under Stryker the child must run the MUTATED build, or every mutant survives and the score is
+        // meaningless (run 57, 2026-12-13: 0 of 91 killed). Stryker injects a type whose namespace starts with
+        // "Stryker" into the mutated assembly; the plain build has none. Skipped outside a Stryker run.
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRYKER_MUTANT_ID_CONTROL_VAR")))
+        {
+            var bytes = File.ReadAllBytes(dll);
+            var marker = System.Text.Encoding.UTF8.GetBytes("MutantControl");
+            Assert.True(bytes.AsSpan().IndexOf(marker) >= 0,
+                "Stryker is running but " + dll + " has no MutantControl type, so the child would run the UNMUTATED build (size " + bytes.Length + ").");
+        }
+
         var psi = new ProcessStartInfo(Environment.ProcessPath ?? "dotnet")
         {
             RedirectStandardOutput = true,
