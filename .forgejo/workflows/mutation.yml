@@ -10,13 +10,12 @@ name: mutation
 # Weekly slot: Friday 01:17 UTC (quality-adoption.md: one property per slot), plus manual runs.
 # Runs on tdp-linux (doodlemanage / doodledeutsch). NEVER on m4, never on the k3s cluster.
 #
-# Measured 2026-12-12: the wrapped harness takes about 2 min 17 s per run (not 12 s), so a mutant costs about 2.3 min and concurrency 2 tests about 50 an hour; prep (build, baseline, Stryker compile) takes about 45 min before the first mutant. The job timer includes all of it.
-#
-# Cost: coverage-analysis is off (the harness runs as a child process and records no per-test coverage), so
-# every mutant runs the whole harness, about 12 s. All of Services/ would take 12-19 hours; the 12 files in
-# stryker-config.json were 1,552 tested mutants; run 30 (2026-12-12) hit the runner's 3 hour limit
-# unfinished; run 33 (7 files, 551 mutants) did not finish in 2 h 30 either, so the list is now a 2-file probe that prints every mutant (dots reporter) to measure the real time per mutant. Queued for a sharded run: MergePlan, SpreadRows,
-# ContextMenuModel, MenuLayouts, PageRangeSpec. The next run measures it; then set timeout-minutes to max(2 x slowest measured run + 15, 60) and grow the file list.
+# Sharded (TDP-1073): one job per file (the first shard is the two files that already have a score), because the
+# job cap is 180 min and a mutant costs about 0.57 min wall (run 70, 2026-12-14: 91 mutants in 52 min after about
+# 17 min of prep), so one job fits about 250 mutants and the 12 files are about 1,550. The harness runs in the test
+# host with the DjVu checks skipped (tests/PdfCoreStryker), which is what made mutants killable at all.
+# Break: the first shard passes --break-at 70 (the score of run 70 minus 5); the other 10 run report-only (--break-at 0) until a sharded
+# run has measured each file, then a follow-up PR sets each shard's break to its score minus 5.
 #
 # Not a push or pull_request job, so Dependabot never starts it. The report is kept as a run artifact.
 
@@ -40,9 +39,24 @@ env:
 
 jobs:
   stryker:
-    name: Stryker.NET, curated Services files
+    name: Stryker.NET, ${{ matrix.shard }}
     runs-on: tdp-linux
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: probe,               mutate: '**/Services/WindowFitMath.cs,**/Services/SplitLayout.cs', break: '70' }
+          - { shard: MergePlan,           mutate: '**/Services/MergePlan.cs',           break: '0' }
+          - { shard: SpreadRows,          mutate: '**/Services/SpreadRows.cs',          break: '0' }
+          - { shard: MarkArrange,         mutate: '**/Services/MarkArrange.cs',         break: '0' }
+          - { shard: ContextMenuModel,    mutate: '**/Services/ContextMenuModel.cs',    break: '0' }
+          - { shard: MenuLayouts,         mutate: '**/Services/MenuLayouts.cs',         break: '0' }
+          - { shard: WindowPlacementMath, mutate: '**/Services/WindowPlacementMath.cs', break: '0' }
+          - { shard: ZoomAnchorMath,      mutate: '**/Services/ZoomAnchorMath.cs',      break: '0' }
+          - { shard: PageRangeSpec,       mutate: '**/Services/PageRangeSpec.cs',       break: '0' }
+          - { shard: FilePathPolicy,      mutate: '**/Services/FilePathPolicy.cs',      break: '0' }
+          - { shard: FlattenResolution,   mutate: '**/Services/FlattenResolution.cs',   break: '0' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,7 +82,7 @@ jobs:
       - name: Install Stryker.NET (pinned)
         run: dotnet tool install dotnet-stryker --version "$STRYKER_VERSION" --tool-path "$RUNNER_TEMP/tools"
 
-      - name: Mutation run
+      - name: Mutation run (${{ matrix.shard }})
         run: |
           set -euo pipefail
           DOTNET_ROOT="$(dirname "$(readlink -f "$(command -v dotnet)")")"
@@ -77,13 +91,16 @@ jobs:
           # context, which refuses test-projects. The harness project is found through the ProjectReference.
           cd tests/PdfCoreStryker
           echo "Stryker starts at $(date -u +%H:%M:%SZ); the job timer started earlier (checkout, baseline test and build use the first ~30 min)"
-          "$RUNNER_TEMP/tools/dotnet-stryker" --config-file "$GITHUB_WORKSPACE/stryker-config.json" --output "$RUNNER_TEMP/stryker"
+          IFS=',' read -r -a MUT <<< "${{ matrix.mutate }}"
+          ARGS=()
+          for m in "${MUT[@]}"; do ARGS+=(--mutate "$m"); done
+          "$RUNNER_TEMP/tools/dotnet-stryker" --config-file "$GITHUB_WORKSPACE/stryker-config.json" "${ARGS[@]}" --break-at ${{ matrix.break }} --output "$RUNNER_TEMP/stryker"
 
       - name: Upload the report (html + json)
         if: always()
         uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
         with:
-          name: mutation-report
+          name: mutation-report-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/stryker/**/reports/mutation-report.html
             ${{ runner.temp }}/stryker/**/reports/mutation-report.json
