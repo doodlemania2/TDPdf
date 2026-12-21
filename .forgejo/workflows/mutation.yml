@@ -4,8 +4,8 @@ name: mutation
 #
 # Stryker.NET 5.2.0 mutates the real Services/*.cs files, which the tests/PdfCore harness compiles in, and
 # the harness (wrapped as one VSTest test in tests/PdfCoreStryker) decides whether each mutant is killed.
-# Config: stryker-config.json. The tier starts REPORT-ONLY (thresholds.break = 0): after the first full run
-# has measured a score, set break to about 5 points under it, and let it only rise.
+# Config: stryker-config.json. Each shard's break (matrix below) is its measured score minus 5, from run 83 on
+# main (2026-12-21), and only rises. The three ContextMenuModel shards stay at 0 until their first run measures them.
 #
 # Weekly slot: Friday 01:17 UTC (quality-adoption.md: one property per slot), plus manual runs.
 # Runs on tdp-linux (doodlemanage / doodledeutsch). NEVER on m4, never on the k3s cluster.
@@ -47,16 +47,18 @@ jobs:
       matrix:
         include:
           - { shard: probe,               mutate: '**/Services/WindowFitMath.cs,**/Services/SplitLayout.cs', break: '70' }
-          - { shard: MergePlan,           mutate: '**/Services/MergePlan.cs',           break: '0' }
-          - { shard: SpreadRows,          mutate: '**/Services/SpreadRows.cs',          break: '0' }
-          - { shard: MarkArrange,         mutate: '**/Services/MarkArrange.cs',         break: '0' }
-          - { shard: ContextMenuModel,    mutate: '**/Services/ContextMenuModel.cs',    break: '0' }
-          - { shard: MenuLayouts,         mutate: '**/Services/MenuLayouts.cs',         break: '0' }
-          - { shard: WindowPlacementMath, mutate: '**/Services/WindowPlacementMath.cs', break: '0' }
-          - { shard: ZoomAnchorMath,      mutate: '**/Services/ZoomAnchorMath.cs',      break: '0' }
-          - { shard: PageRangeSpec,       mutate: '**/Services/PageRangeSpec.cs',       break: '0' }
-          - { shard: FilePathPolicy,      mutate: '**/Services/FilePathPolicy.cs',      break: '0' }
-          - { shard: FlattenResolution,   mutate: '**/Services/FlattenResolution.cs',   break: '0' }
+          - { shard: MergePlan,           mutate: '**/Services/MergePlan.cs',           break: '78' }
+          - { shard: SpreadRows,          mutate: '**/Services/SpreadRows.cs',          break: '78' }
+          - { shard: MarkArrange,         mutate: '**/Services/MarkArrange.cs',         break: '80' }
+          - { shard: ContextMenuModel-1,  mutate: '**/Services/ContextMenuModel.cs{1..165}',   break: '0' }
+          - { shard: ContextMenuModel-2,  mutate: '**/Services/ContextMenuModel.cs{166..330}', break: '0' }
+          - { shard: ContextMenuModel-3,  mutate: '**/Services/ContextMenuModel.cs{331..489}', break: '0' }
+          - { shard: MenuLayouts,         mutate: '**/Services/MenuLayouts.cs',         break: '74' }
+          - { shard: WindowPlacementMath, mutate: '**/Services/WindowPlacementMath.cs', break: '62' }
+          - { shard: ZoomAnchorMath,      mutate: '**/Services/ZoomAnchorMath.cs',      break: '73' }
+          - { shard: PageRangeSpec,       mutate: '**/Services/PageRangeSpec.cs',       break: '86' }
+          - { shard: FilePathPolicy,      mutate: '**/Services/FilePathPolicy.cs',      break: '46' }
+          - { shard: FlattenResolution,   mutate: '**/Services/FlattenResolution.cs',   break: '70' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
