@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 
 ## [Unreleased]
 
+## [3.0.0.1] - 2026-12-21
+
+Maintenance release. TDPdf itself does not change: this build is made, signed and checked by a new release pipeline, which now runs the automated checks and security scans on every change and ships a software bill of materials with each release.
+
 ## [3.0.0.0] - 2026-11-27
 
 TDPdf 3.0: 28 new features chosen from what upstream KillerPDF added in 1.9.3 to 1.9.7 (built on TDPdf's own libraries, never copied), plus a full security audit and a code-cleanliness audit of the whole codebase, every finding approved individually.
@@ -1515,7 +1519,8 @@ First release under the **TDPdf** identity, maintained by **The Doodle Project, 
 
 _Historical entries to be backfilled._
 
-[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.0...HEAD
+[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.1...HEAD
+[3.0.0.1]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.0...v3.0.0.1
 [3.0.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.3.0.0...v3.0.0.0
 [2.3.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.2.1.0...v2.3.0.0
 [2.2.1.0]: https://github.com/doodlemania2/TDPdf/compare/v2.2.0.0...v2.2.1.0
