@@ -5170,14 +5170,15 @@ namespace TDPdf
 
                 // The scanned-page case, which only the engine can see: the marks fall inside an
                 // image, so there is no object to remove. Nothing was written, so asking now and
-                // running again costs one render and loses nothing.
-                if (!outcome.Ok && outcome.PagesNeedingRaster.Count > 0)
+                // running again costs one render and loses nothing. A second run can find pages the
+                // first one stopped short of, so it asks until no new page comes up.
+                while (!outcome.Ok && outcome.PagesNeedingRaster.Any(p => !raster.Contains(p)))
                 {
                     SetFileOperationBusy(false);
                     var pages = outcome.PagesNeedingRaster;
                     bool agreed = ConfirmRasterize(pages,
-                        pages.Select(p => $"Page {p + 1}: the marked area is part of an image, so there is " +
-                                          "nothing smaller to delete (this is what a scanned page looks like)")
+                        pages.Select(p => $"Page {p + 1}: the marked area is part of an image or a grouped drawing, so " +
+                                          "there is nothing smaller to delete (this is what a scanned page looks like)")
                              .ToList());
                     if (!agreed) { SetStatus("Redaction cancelled. The document was not changed"); return; }
                     foreach (int p in pages) raster.Add(p);

@@ -565,6 +565,12 @@ namespace TDPdf.Services
             internal int ObjectsRemoved { get; set; }
             internal int InvisibleTextRemoved { get; set; }
             internal List<RedactionOverlap> Partial { get; } = new();
+
+            /// <summary>
+            /// Pages the marks could not be cleared from object by object: content inside a partly
+            /// covered form, or something still drawn under a mark in the written file.
+            /// </summary>
+            internal SortedSet<int> NeedsRaster { get; } = new();
         }
 
         /// <summary>
@@ -588,10 +594,9 @@ namespace TDPdf.Services
         /// Objects are walked BACKWARDS so removing one cannot shift the index of another not
         /// yet visited.
         ///
-        /// Form XObjects get one level of descent. That is not a nicety: an OCR'd scan keeps its
-        /// invisible text layer inside a Form XObject, and it is the single most common thing
-        /// anyone needs redacted. It is also exactly what the previously bundled PDFium could not
-        /// do, for want of FPDFFormObj_RemoveObject.
+        /// Form XObjects are looked into, forms within forms included, but never edited: a page whose
+        /// marks reach content inside a form lands in <see cref="RedactionOutcome.NeedsRaster"/>.
+        /// See the note in InspectForm.
         /// </remarks>
         internal static RedactionOutcome RemoveObjectsIntersecting(
             string srcPath, string destPath,
@@ -641,7 +646,8 @@ namespace TDPdf.Services
                         outcome.Error = "the edited document could not be written";
                         return outcome;
                     }
-                    outcome.Ok = true;
+                    VerifyObjectsRemoved(destPath, rectsByPage, removePartialOverlaps, outcome);
+                    outcome.Ok = outcome.Error is null;
                     return outcome;
                 }
                 finally
@@ -955,6 +961,9 @@ namespace TDPdf.Services
             return sb.ToString();
         }
 
+        /// <summary>Deepest form-in-form nesting that is looked into; past it the page is rasterised.</summary>
+        private const int MaxRedactFormDepth = 24;
+
         /// <summary>One page's worth of removal. Returns true if anything was removed.</summary>
         private static bool RedactPageObjects(
             IntPtr page, int pageIndex, IReadOnlyList<PdfRect> rects,
@@ -967,7 +976,7 @@ namespace TDPdf.Services
             {
                 IntPtr obj = FPDFPage_GetObjectRaw(page, i);
                 if (obj == IntPtr.Zero) continue;
-                if (!FPDFPageObj_GetBoundsRaw(obj, out float l, out float b, out float r, out float t))
+                if (!TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t))
                     continue;
 
                 int type = FPDFPageObj_GetTypeRaw(obj);
@@ -975,14 +984,12 @@ namespace TDPdf.Services
                 if (hit == Hit.None) continue;
 
                 // A form can straddle a rectangle while only some of its children are inside it,
-                // so descend rather than judging the wrapper by its bounding box.
-                // A form wholly inside a mark goes whole: everything in it is under the mark, and its
-                // children's bounds are in the form's own space, so judging them against page-space
-                // marks would miss an image drawn through a placed or scaled form.
-                if (type == PageObjForm && CanEditFormXObjectContent && hit != Hit.Inside)
+                // so look into it rather than judging the wrapper by its bounding box: deleting it on
+                // a partial overlap would take everything it holds, and that can be the whole scan.
+                // A form wholly inside a mark does go whole, since everything in it is under the mark.
+                if (type == PageObjForm && hit != Hit.Inside)
                 {
-                    if (RedactFormObjects(obj, pageIndex, rects, removePartial, outcome, orphaned))
-                        touched = true;
+                    InspectForm(obj, IdentityMatrix, 1, pageIndex, rects, removePartial, outcome);
                     continue;
                 }
 
@@ -1010,42 +1017,146 @@ namespace TDPdf.Services
             return touched;
         }
 
-        private static bool RedactFormObjects(
-            IntPtr form, int pageIndex, IReadOnlyList<PdfRect> rects,
-            bool removePartial, RedactionOutcome outcome, List<IntPtr> orphaned)
+        /// <summary>
+        /// Looks for content under a mark inside a form the mark only partly covers, at any depth, and
+        /// records what the caller has to do about it. Changes nothing.
+        /// </summary>
+        /// <remarks>
+        /// Nothing is ever removed from INSIDE a form, because this PDFium cannot write the result
+        /// back. <c>FPDFFormObj_RemoveObject</c> succeeds, but <c>FPDFPage_GenerateContent</c> then
+        /// stores the new content under a /Contents key in the form's dictionary, which means nothing
+        /// there, and leaves the form's own stream as it was: every removed word is still drawn and
+        /// still in the file. In a form within a form it writes nothing at all. So a page with
+        /// something under a mark inside a form has to be rasterised, and the user is asked.
+        ///
+        /// PDFium reports the bounds of an object inside a form in the FORM's space while the marks
+        /// are in page space. <paramref name="toPage"/> takes the space the form is drawn in to page
+        /// space, so a form drawn moved, turned or scaled is judged by where its content shows.
+        /// </remarks>
+        private static void InspectForm(
+            IntPtr form, FsMatrix toPage, int depth, int pageIndex, IReadOnlyList<PdfRect> rects,
+            bool removePartial, RedactionOutcome outcome)
         {
-            bool touched = false;
-            int count = FPDFFormObj_CountObjectsRaw(form);
-
-            for (int i = count - 1; i >= 0; i--)
+            if (!CanReadForms || depth > MaxRedactFormDepth || !TryFormMatrix(form, out var m))
             {
-                IntPtr child = FPDFFormObj_GetObjectRaw(form, (uint)i);
-                if (child == IntPtr.Zero) continue;
-                if (!FPDFPageObj_GetBoundsRaw(child, out float l, out float b, out float r, out float t))
-                    continue;
-
-                int type = FPDFPageObj_GetTypeRaw(child);
+                outcome.NeedsRaster.Add(pageIndex);
+                return;
+            }
+            var inner = Concat(m, toPage);
+            int count = FPDFFormObj_CountObjectsRaw(form);
+            for (int i = 0; i < count; i++)
+            {
+                IntPtr obj = FPDFFormObj_GetObjectRaw(form, (uint)i);
+                if (obj == IntPtr.Zero) continue;
+                if (!TryPageBounds(obj, inner, out double l, out double b, out double r, out double t)) continue;
                 var hit = Classify(rects, l, b, r, t);
                 if (hit == Hit.None) continue;
 
-                // Same rule as on the page itself: an image straddling a mark is reported, never
-                // removed. See RedactPageObjects.
-                if (hit == Hit.Partial && (type == PageObjImage || !removePartial))
+                int type = FPDFPageObj_GetTypeRaw(obj);
+                if (type == PageObjForm && hit != Hit.Inside)
                 {
-                    outcome.Partial.Add(new RedactionOverlap(
-                        pageIndex, type, IsInvisibleText(child, type), l, b, r, t));
+                    InspectForm(obj, inner, depth + 1, pageIndex, rects, removePartial, outcome);
                     continue;
                 }
+                if (hit == Hit.Partial && (type == PageObjImage || !removePartial))
+                    outcome.Partial.Add(new RedactionOverlap(pageIndex, type, IsInvisibleText(obj, type), l, b, r, t));
+                else
+                    outcome.NeedsRaster.Add(pageIndex);
+            }
+        }
 
-                if (FPDFFormObj_RemoveObjectRaw(form, child))
+        /// <summary>
+        /// Adds to <see cref="RedactionOutcome.NeedsRaster"/> every page of the WRITTEN file that still
+        /// draws something under a mark that should have gone.
+        /// </summary>
+        /// <remarks>
+        /// The checks that follow in <see cref="PdfRedaction"/> look for text and images; this one also
+        /// sees line art. The marks are drawn in by a hair, because the generator rounds coordinates
+        /// and a neighbour that only touched a mark must not start to overlap it.
+        /// </remarks>
+        private static void VerifyObjectsRemoved(
+            string path, IReadOnlyDictionary<int, IReadOnlyList<PdfRect>> rectsByPage,
+            bool removePartial, RedactionOutcome outcome)
+        {
+            const double hair = 0.05;   // points
+            IntPtr doc = FPDF_LoadDocumentRaw(path, null);
+            if (doc == IntPtr.Zero) { outcome.Error = "the edited document could not be read back"; return; }
+            try
+            {
+                foreach (var (pageIndex, rects) in rectsByPage)
                 {
-                    if (IsInvisibleText(child, type)) outcome.InvisibleTextRemoved++;
-                    orphaned.Add(child);
-                    outcome.ObjectsRemoved++;
-                    touched = true;
+                    if (rects is null || rects.Count == 0 || outcome.NeedsRaster.Contains(pageIndex)) continue;
+                    var tight = rects.Select(r => new PdfRect(r.Left + hair, r.Bottom + hair, r.Right - hair, r.Top - hair))
+                                     .Where(r => r.Right > r.Left && r.Top > r.Bottom).ToList();
+                    IntPtr page = FPDF_LoadPageRaw(doc, pageIndex);
+                    if (page == IntPtr.Zero) continue;
+                    try
+                    {
+                        int count = FPDFPage_CountObjectsRaw(page);
+                        for (int i = 0; i < count; i++)
+                        {
+                            IntPtr obj = FPDFPage_GetObjectRaw(page, i);
+                            if (obj == IntPtr.Zero) continue;
+                            if (!TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t)) continue;
+                            var hit = Classify(tight, l, b, r, t);
+                            // Forms and images that are partly covered were judged, and reported, above.
+                            bool judged = hit == Hit.Partial &&
+                                (!removePartial || FPDFPageObj_GetTypeRaw(obj) is PageObjForm or PageObjImage);
+                            if (hit == Hit.None || judged) continue;
+                            outcome.NeedsRaster.Add(pageIndex);
+                            break;
+                        }
+                    }
+                    finally { FPDF_ClosePageRaw(page); }
                 }
             }
-            return touched;
+            finally { FPDF_CloseDocumentRaw(doc); }
+        }
+
+        private static readonly FsMatrix IdentityMatrix = new() { A = 1, D = 1 };
+
+        /// <summary><paramref name="first"/> and then <paramref name="second"/>, as one matrix.</summary>
+        private static FsMatrix Concat(FsMatrix first, FsMatrix second) => new()
+        {
+            A = first.A * second.A + first.B * second.C,
+            B = first.A * second.B + first.B * second.D,
+            C = first.C * second.A + first.D * second.C,
+            D = first.C * second.B + first.D * second.D,
+            E = first.E * second.A + first.F * second.C + second.E,
+            F = first.E * second.B + first.F * second.D + second.F,
+        };
+
+        /// <summary>Where a form object places its content in the space around it. False when PDFium cannot say.</summary>
+        private static bool TryFormMatrix(IntPtr form, out FsMatrix m)
+        {
+            m = default;
+            try
+            {
+                return FPDFPageObj_GetMatrixRaw(form, out m)
+                    && float.IsFinite(m.A) && float.IsFinite(m.B) && float.IsFinite(m.C)
+                    && float.IsFinite(m.D) && float.IsFinite(m.E) && float.IsFinite(m.F);
+            }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
+        /// <summary>An object's bounds in page space: the box around its four mapped corners.</summary>
+        private static bool TryPageBounds(
+            IntPtr obj, FsMatrix toPage, out double left, out double bottom, out double right, out double top)
+        {
+            left = bottom = right = top = 0;
+            if (!FPDFPageObj_GetBoundsRaw(obj, out float l, out float b, out float r, out float t)) return false;
+            if (toPage.Equals(IdentityMatrix)) { left = l; bottom = b; right = r; top = t; return true; }
+
+            left = bottom = double.MaxValue;
+            right = top = double.MinValue;
+            foreach (var (x, y) in new[] { (l, b), (r, b), (l, t), (r, t) })
+            {
+                double px = (double)toPage.A * x + (double)toPage.C * y + toPage.E;
+                double py = (double)toPage.B * x + (double)toPage.D * y + toPage.F;
+                left = Math.Min(left, px); right = Math.Max(right, px);
+                bottom = Math.Min(bottom, py); top = Math.Max(top, py);
+            }
+            return true;
         }
 
         private enum Hit { None, Partial, Inside }
@@ -1129,6 +1240,9 @@ namespace TDPdf.Services
         /// </summary>
         internal static bool CanEditFormXObjectContent =>
             CanEditPageContent && AvailableEditApi.HasFlag(EditApi.FormObjects);
+
+        /// <summary>True when the objects inside a Form XObject can be listed.</summary>
+        private static bool CanReadForms => AvailableEditApi.HasFlag(EditApi.FormObjects);
 
         /// <summary>Whether this build can replace the text of an existing text object in place.</summary>
         internal static bool CanEditText =>

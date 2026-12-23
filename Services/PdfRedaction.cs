@@ -72,7 +72,8 @@ namespace TDPdf.Services
             internal bool SurvivorsAreAnnotations { get; set; }
 
             /// <summary>
-            /// Pages where a mark falls inside an image, so removing objects cannot clear it.
+            /// Pages where a mark falls inside an image, or on part of a form (a group of objects),
+            /// so removing objects cannot clear it.
             /// </summary>
             /// <remarks>
             /// The signature of a scanned document: the page is one big image and every mark
@@ -99,6 +100,7 @@ namespace TDPdf.Services
 
             string rasterized = TempFilePolicy.NewPath("redact", workDir);
             string annotated = TempFilePolicy.NewPath("redact", workDir);
+            string picture = TempFilePolicy.NewPath("redact", workDir);
             string residue = TempFilePolicy.NewPath("redact", workDir);
             string attached = TempFilePolicy.NewPath("redact", workDir);
             string pruned = TempFilePolicy.NewPath("redact", workDir);
@@ -135,11 +137,18 @@ namespace TDPdf.Services
 
                 // 2. An image the marks only straddle is still showing whatever was marked, and
                 //    the engine deliberately refused to delete it (deleting a page-sized scan to
-                //    redact a name in it is not a trade anyone would accept). There is nothing
-                //    useful to write here, so stop and hand the caller the pages involved.
+                //    redact a name in it is not a trade anyone would accept). The same goes for a
+                //    scan placed as a stamp: it is an annotation, and step 3 would take the whole of
+                //    it. Content inside a partly covered form cannot be taken out either. There is
+                //    nothing useful to write here, so stop and hand the caller the pages involved,
+                //    all of them at once.
+                var picturePages = FindPartlyCoveredPictures(srcPath, request.RectsByPage);
                 var rasterPages = removal.Partial
                     .Where(p => p.ObjectType == PdfiumInterop.PageObjImage)
                     .Select(p => p.PageIndex)
+                    .Concat(removal.NeedsRaster)
+                    .Concat(picturePages)
+                    .Where(i => !raster.Contains(i))
                     .Distinct()
                     .OrderBy(i => i)
                     .ToList();
@@ -147,7 +156,7 @@ namespace TDPdf.Services
                 {
                     result.PagesNeedingRaster = rasterPages;
                     result.Error =
-                        $"the marked content is part of an image on page{(rasterPages.Count == 1 ? "" : "s")} " +
+                        $"the marked content is part of an image or a grouped drawing on page{(rasterPages.Count == 1 ? "" : "s")} " +
                         string.Join(", ", rasterPages.Select(i => i + 1)) +
                         ", which cannot be edited object by object";
                     return result;
@@ -168,6 +177,24 @@ namespace TDPdf.Services
                 if (annotsRemoved > 0) afterAnnots = annotated;
                 result.AnnotationsRemoved = annotsRemoved;
 
+                // 3a. What a rasterised page is a picture OF. A scan in a stamp that a mark only
+                //     partly covers has to be in that picture, or the page comes out as black boxes
+                //     on blank paper. So the picture is drawn from a copy that still has those
+                //     stamps, with the marked areas painted out; the document itself carries on
+                //     without them.
+                string? drawFrom = null;
+                if (picturePages.Any(raster.Contains))
+                {
+                    if (!TryRemoveAnnotations(stripped, picture, request.RectsByPage,
+                            out int removedBesidePictures, out annotError, keepPicturesOn: raster))
+                    {
+                        result.Error = annotError ?? "the annotations under the marks could not be removed";
+                        return result;
+                    }
+                    drawFrom = removedBesidePictures > 0 ? picture : stripped;
+                    result.AnnotationsRemoved = removedBesidePictures;
+                }
+
                 // 3b. Attached files. An embedded file, an /AF entry or a file-attachment annotation is
                 //     often the unredacted original, and it can sit on any page, so this is not
                 //     limited to the marked ones.
@@ -187,7 +214,7 @@ namespace TDPdf.Services
                 {
                     if (!PdfPageRasterizer.TryReplacePages(
                             afterAnnots, rasterized, request.RectsByPage, raster,
-                            request.RasterDpi, out string? rasterError))
+                            request.RasterDpi, out string? rasterError, drawFrom))
                     {
                         result.Error = rasterError ?? "the affected pages could not be rasterised";
                         return result;
@@ -295,6 +322,7 @@ namespace TDPdf.Services
                 TryDelete(stripped);
                 TryDelete(rasterized);
                 TryDelete(annotated);
+                TryDelete(picture);
                 TryDelete(scrubbed);
                 TryDelete(residue);
                 TryDelete(attached);
@@ -423,11 +451,15 @@ namespace TDPdf.Services
         /// can keep it reachable, and then PdfSharpCore's save-time compaction would write it out.
         ///
         /// Nothing is written when nothing is removed; <paramref name="removed"/> is then 0.
+        ///
+        /// <paramref name="keepPicturesOn"/> names pages whose partly covered pictures stay
+        /// (<see cref="IsPartlyCoveredPicture"/>). Only for the copy a page picture is drawn from,
+        /// never for the document.
         /// </remarks>
         internal static bool TryRemoveAnnotations(
             string srcPath, string destPath,
             IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage,
-            out int removed, out string? error)
+            out int removed, out string? error, IReadOnlyCollection<int>? keepPicturesOn = null)
         {
             removed = 0;
             error = null;
@@ -449,9 +481,10 @@ namespace TDPdf.Services
                         for (int i = 0; i < annots.Elements.Count; i++)
                             if (Resolve(annots.Elements[i]) is PdfDictionary d) pageAnnots.Add(d);
 
+                    bool keepPictures = keepPicturesOn is not null && keepPicturesOn.Contains(pageIndex);
                     var doomed = new List<PdfDictionary>();
                     foreach (var a in pageAnnots)
-                        if (IsUnder(a, rects)) doomed.Add(a);
+                        if (IsUnder(a, rects) && !(keepPictures && IsPartlyCoveredPicture(a, rects))) doomed.Add(a);
                     // A widget the field tree places on this page but the page's /Annots does not
                     // list is never drawn, yet its value is still in the file.
                     foreach (var w in fieldWidgets)

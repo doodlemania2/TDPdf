@@ -48,12 +48,17 @@ namespace TDPdf.Services
         /// <paramref name="pages"/> with a rasterised copy that has its <paramref name="blackout"/>
         /// rectangles painted solid black.
         /// </summary>
+        /// <param name="drawFrom">
+        /// The file the page pictures are drawn from, when it is not <paramref name="srcPath"/>: the
+        /// same pages with the same boxes, still carrying something the document has already lost.
+        /// </param>
         internal static bool TryReplacePages(
             string srcPath, string destPath,
             IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> blackout,
             IReadOnlyCollection<int> pages,
             int dpi,
-            out string? error)
+            out string? error,
+            string? drawFrom = null)
         {
             error = null;
             if (pages.Count == 0)
@@ -84,7 +89,7 @@ namespace TDPdf.Services
                     // Render from the FILE rather than from the in-memory document: this is the same
                     // renderer that drew the page the user was looking at when they placed the
                     // marks, so what gets painted out is what they saw.
-                    byte[]? bgra = PdfiumInterop.RenderPageWithAnnotations(srcPath, pageIndex, pxW, pxH);
+                    byte[]? bgra = PdfiumInterop.RenderPageWithAnnotations(drawFrom ?? srcPath, pageIndex, pxW, pxH);
                     if (bgra is null || bgra.Length < checked(pxW * pxH * 4))
                     {
                         error = $"page {pageIndex + 1} could not be rendered";

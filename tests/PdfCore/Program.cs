@@ -261,6 +261,7 @@ RedactAnnotations.Run(Check, tmp);
 RedactResidue.Run(Check, tmp);
 RedactCopies.Run(Check, tmp);
 RedactHidden.Run(Check, tmp);
+RedactNested.Run(Check, tmp);
 SignatureMerge.Run(Check, tmp);
 SignatureInkTests.Run(Check);
 PrintFlags.Run(Check, tmp);
