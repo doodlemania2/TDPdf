@@ -1047,7 +1047,7 @@ namespace TDPdf
             }
             AddKindToggle(ShapeKind.Rectangle, "Rectangle");
             AddKindToggle(ShapeKind.Ellipse, "Ellipse");
-            AddKindToggle(ShapeKind.Line, "Line");
+            AddKindToggle(ShapeKind.Line, "Line (hold Shift for 45° steps)");
             AddKindToggle(ShapeKind.Polygon,
                 "Freeform polygon \u2014 click to place points, click the first point or double-click to close");
             PaintKindToggles();

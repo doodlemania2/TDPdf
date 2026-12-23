@@ -483,6 +483,7 @@ namespace TDPdf
             ClearSelection();
             _isDrawing = true;
             _drawStart = pos;
+            _linePointer = pos;
             Shape preview = _shapeKind switch
             {
                 ShapeKind.Rectangle => new Rectangle
@@ -909,6 +910,33 @@ namespace TDPdf
                 _annotationCanvas.Children.Remove(_activePreview);
             }
             _activeInk = null;
+        }
+
+        /// <summary>The pointer's last place during a line drag, before any snapping.</summary>
+        private Point _linePointer;
+
+        /// <summary>
+        /// Draws the line being dragged: to the pointer, or with Shift held to the nearest 45 degree
+        /// step (<see cref="TDPdf.Services.LineAngleSnap"/>). The release takes the line as drawn here.
+        /// </summary>
+        private void UpdateLinePreview()
+        {
+            if (!_isDrawing || _currentTool != EditTool.Shape || _activePreview is not Line line) return;
+            var end = _linePointer;
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                var snapped = TDPdf.Services.LineAngleSnap.End((line.X1, line.Y1), (end.X, end.Y),
+                    _annotationCanvas.ActualWidth, _annotationCanvas.ActualHeight);
+                end = new Point(snapped.X, snapped.Y);
+            }
+            line.X2 = end.X;
+            line.Y2 = end.Y;
+        }
+
+        /// <summary>Shift pressed or let go during a line drag: redraw now, not at the next mouse move.</summary>
+        private void OnShiftDuringLineDrag(KeyEventArgs e)
+        {
+            if (e.Key is Key.LeftShift or Key.RightShift) UpdateLinePreview();
         }
 
         /// <summary>Shape tool release for a line.</summary>

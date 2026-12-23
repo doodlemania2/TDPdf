@@ -704,9 +704,9 @@ namespace TDPdf
                     poly.Points.Add(pos);
                     break;
 
-                case EditTool.Shape when _activePreview is Line lnPrev:
-                    lnPrev.X2 = pos.X;
-                    lnPrev.Y2 = pos.Y;
+                case EditTool.Shape when _activePreview is Line:
+                    _linePointer = pos;
+                    UpdateLinePreview();
                     break;
 
                 case EditTool.Shape when _activePreview is FrameworkElement shapePrev:

@@ -124,6 +124,8 @@ namespace TDPdf
             },
             [KbLayer.Shift] = new()
             {
+                ["Shift"] = ("Tools", "Line: hold for 45° steps"),
+                ["RShift"] = ("Tools", "Line: hold for 45° steps"),
                 ["F10"] = ("Edit", "Context menu"),
                 ["F4"] = ("File", "Show file size"),
                 ["Enter"] = ("Search", "Previous result"),
@@ -499,6 +501,7 @@ namespace TDPdf
         {
             base.OnPreviewKeyUp(e);
             KbSyncLayerFromModifiers();
+            OnShiftDuringLineDrag(e);
         }
     }
 }

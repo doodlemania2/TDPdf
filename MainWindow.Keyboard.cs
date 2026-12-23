@@ -89,6 +89,7 @@ namespace TDPdf
             // While the visual keyboard is showing, holding Ctrl / Shift / Alt previews that
             // modifier layer on the board. (upstream KillerPDF v1.6.4)
             KbSyncLayerFromModifiers();
+            OnShiftDuringLineDrag(e);
 
             // #153: the punctuation zoom / app-size chords, matched by the character the key TYPES
             // on the active layout rather than by its US position. Handled here, ABOVE the typing

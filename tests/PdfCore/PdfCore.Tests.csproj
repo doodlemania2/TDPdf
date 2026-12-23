@@ -114,6 +114,7 @@
     <Compile Include="..\..\Services\PrintTicketColor.cs" />
     <Compile Include="..\..\Services\LcmsNative.cs" />
     <Compile Include="..\..\Services\PrintSheetPlan.cs" />
+    <Compile Include="..\..\Services\LineAngleSnap.cs" />
     <Compile Include="..\..\Services\PrintRaster.cs" />
     <Compile Include="..\..\Services\OpaquePixels.cs" />
     <Compile Include="..\..\Services\OcrTextFit.cs" />
