@@ -53,16 +53,16 @@ namespace TDPdf
         private static InstallScope NewInstallScope =>
             IsSystemContextSafe() ? InstallScope.PerMachine : InstallScope.PerUser;
 
-        // The install lock's scope (Services/InstallerExitCodes): one machine-wide install at a time,
-        // and one per user for per-user installs, which never share files with anyone else's.
-        private static string InstallLockKey() => InstallLockKey(NewInstallScope);
-
-        private static string InstallLockKey(InstallScope scope)
+        // The install lock for a scope (Services/InstallLock): one machine-wide install at a time, and
+        // one per user for per-user installs, which never share files with anyone else's.
+        private static IDisposable AcquireInstallLock(InstallScope scope)
         {
-            if (scope == InstallScope.PerMachine) return "Machine";
-            string? sid = null;
-            try { sid = WindowsIdentity.GetCurrent().User?.Value; } catch { /* fall back below */ }
-            return "User-" + (sid ?? Environment.UserName);
+            bool machineWide = scope == InstallScope.PerMachine;
+            return InstallLock.Acquire(
+                InstallLock.PathFor(machineWide,
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)),
+                machineWide);
         }
 
         /// <summary>
@@ -361,7 +361,7 @@ namespace TDPdf
             Telemetry.TrackEvent("Install.Start", InstallProps(silent));
             try
             {
-                using (InstallerExitCodes.Acquire(InstallLockKey()))
+                using (AcquireInstallLock(NewInstallScope))
                     DoInstall(wantDesktop: false);
                 InstallLog.Write("INSTALL OK");
                 Telemetry.TrackEvent("Install.Success", InstallProps(silent));
@@ -390,7 +390,7 @@ namespace TDPdf
             try
             {
                 bool done;
-                using (InstallerExitCodes.Acquire(InstallLockKey()))
+                using (AcquireInstallLock(NewInstallScope))
                     done = Uninstall(silent: silent);
                 InstallLog.Write(done ? "UNINSTALL OK" : "UNINSTALL NOT DONE");
                 Telemetry.TrackEvent("Uninstall.Success", InstallProps(silent));
@@ -974,7 +974,7 @@ namespace TDPdf
                 InstallLog.WriteHeader("INSTALL (interactive)", Array.Empty<string>());
                 // Same lock as /install, so this cannot race an Intune install of the same scope
                 // over the same files; a held lock surfaces as the failure dialog below.
-                using (InstallerExitCodes.Acquire(InstallLockKey(scope)))
+                using (AcquireInstallLock(scope))
                     DoInstall(wantDesktop, scope);
             }
             catch (Exception ex)

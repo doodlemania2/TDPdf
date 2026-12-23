@@ -71,6 +71,14 @@ run without elevation) counts as running.
 
 The desktop shortcut is removed only when it points into the install folder.
 
+### One install at a time
+
+Two installs or uninstalls in the same scope never run together: the second exits 1618. While one
+runs, it holds a lock file open: `%ProgramFiles%\TDPdf.install.lock` for a machine-wide install, which
+only SYSTEM and administrators can create or open, and `%LOCALAPPDATA%\TDPdf\install.lock` for a
+per-user one. Another signed-in user therefore cannot block a deployment. The hold ends with the
+process, so a crashed install does not leave the lock behind.
+
 ### Install log
 
 Every `/install` and `/uninstall` appends to `install.log`:
