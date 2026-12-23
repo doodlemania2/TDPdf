@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace TDPdf.Services
@@ -59,32 +60,90 @@ namespace TDPdf.Services
         /// reached now because its drive or share does not answer (a disconnected network, an unplugged
         /// stick): those files may well still exist, so they must not be forgotten. Anything under
         /// <paramref name="tempRoot"/> is dropped (a working copy, never a document to reopen on its
-        /// own). Order is kept. Each root is asked once, and an unanswered one is not asked again for
-        /// every file on it, because an offline share can take many seconds to say no.
+        /// own). Order is kept. The root is asked before the file, so a dead one costs one wait, not two.
         /// </summary>
-        /// <param name="rootAnswers">Whether a drive or share (<c>D:\</c>, <c>\\server\share</c>) can be read now.</param>
-        /// <param name="rootOf">Test seam for <see cref="System.IO.Path.GetPathRoot(string)"/>.</param>
         public static (List<string> Present, List<string> Gone, List<string> Unreachable) Triage(
-            IEnumerable<string?> paths, Func<string, bool> exists, Func<string, bool> rootAnswers, string? tempRoot,
-            Func<string, string?>? rootOf = null)
+            IEnumerable<string?> paths, Func<string, bool> exists, SessionRoots roots, string? tempRoot)
         {
             var present = new List<string>();
             var gone = new List<string>();
             var unreachable = new List<string>();
-            var roots = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             string? temp = FilePathPolicy.Normalize(tempRoot);
-            static bool Ask(Func<string, bool> question, string about) { try { return question(about); } catch { return false; } }
             foreach (var p in FilePathPolicy.NormalizeDistinct(paths))
             {
                 if (temp is not null && p.StartsWith(temp, StringComparison.OrdinalIgnoreCase)) continue;
-                string root = (rootOf ?? System.IO.Path.GetPathRoot)(p) ?? "";
-                bool known = roots.TryGetValue(root, out bool answers);
-                if (known && !answers) { unreachable.Add(p); continue; }
-                if (Ask(exists, p)) { present.Add(p); continue; }
-                if (!known) roots[root] = answers = root.Length == 0 || Ask(rootAnswers, root);
-                (answers ? gone : unreachable).Add(p);
+                if (!roots.Answers(p)) { unreachable.Add(p); continue; }
+                bool there;
+                try { there = exists(p); } catch { there = false; }
+                // Asked again before a file is given up: the connection may have gone since.
+                if (there) present.Add(p);
+                else (roots.Answers(p) ? gone : unreachable).Add(p);
             }
             return (present, gone, unreachable);
+        }
+
+        /// <summary>
+        /// On how many different days in a row a drive or share may fail to answer before its files are dropped
+        /// from the session. Days and not launches: someone who starts TDPdf ten times on one day away from the
+        /// office has not lost the server. Few enough that a retired one stops costing a wait and a notice.
+        /// </summary>
+        public const int MaxMissedDays = 5;
+
+        /// <summary>
+        /// Notes today for every root that did not answer. Files whose root has now failed on
+        /// <see cref="MaxMissedDays"/> different days, with no answer in between, are dropped; a root not in
+        /// <paramref name="unreachable"/> starts again from nothing.
+        /// </summary>
+        /// <param name="stored">What the last launch returned as <c>Misses</c>; empty in a session saved by an older version.</param>
+        /// <param name="today">The local date. A noted day that is not before it is let go, so a second launch on
+        /// one day adds nothing, and a clock set backwards can only make the count smaller.</param>
+        public static (List<string> Kept, List<string> Dropped, string Misses) CountMisses(
+            string? stored, IEnumerable<string> unreachable, Func<string, string> rootOf, DateOnly today)
+        {
+            var before = ParseMisses(stored);
+            var now = new Dictionary<string, List<DateOnly>>(StringComparer.OrdinalIgnoreCase);
+            var kept = new List<string>();
+            var dropped = new List<string>();
+            foreach (string p in unreachable)
+            {
+                string root = rootOf(p);
+                var days = now[root] = before.GetValueOrDefault(root, []).Where(d => d < today).Distinct().Append(today).ToList();
+                (days.Count >= MaxMissedDays ? dropped : kept).Add(p);
+            }
+            return (kept, dropped, FormatMisses(now.Where(m => m.Value.Count < MaxMissedDays)));
+        }
+
+        /// <summary>
+        /// The counts to keep when a window saves its session: a root with a file open from it has answered,
+        /// and one with no file left in the session no longer matters.
+        /// </summary>
+        public static string KeepMisses(string? stored, IEnumerable<string> session, IEnumerable<string> open, Func<string, string> rootOf)
+        {
+            var wanted = new HashSet<string>(session.Select(rootOf), StringComparer.OrdinalIgnoreCase);
+            wanted.ExceptWith(open.Select(rootOf));
+            return FormatMisses(ParseMisses(stored).Where(m => wanted.Contains(m.Key)));
+        }
+
+        // "20261222,20261223 \\server\share|20261223 E:\": '|' is illegal in Windows paths.
+        private const string DayFormat = "yyyyMMdd";
+
+        private static string FormatMisses(IEnumerable<KeyValuePair<string, List<DateOnly>>> misses) =>
+            string.Join("|", misses.Select(m =>
+                string.Join(",", m.Value.Select(d => d.ToString(DayFormat, CultureInfo.InvariantCulture))) + " " + m.Key));
+
+        private static Dictionary<string, List<DateOnly>> ParseMisses(string? stored)
+        {
+            var result = new Dictionary<string, List<DateOnly>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string part in (stored ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int space = part.IndexOf(' ');
+                if (space <= 0) continue;
+                var days = new List<DateOnly>();
+                foreach (string day in part[..space].Split(','))
+                    if (DateOnly.TryParseExact(day, DayFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) days.Add(d);
+                if (days.Count is > 0 and < MaxMissedDays) result[part[(space + 1)..]] = days;
+            }
+            return result;
         }
 
         /// <summary>

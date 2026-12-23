@@ -148,7 +148,7 @@ internal static class PromptDefaults
         }
     }
 
-    private static string? FindRepoFile(string relative)
+    internal static string? FindRepoFile(string relative)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {

@@ -218,6 +218,8 @@ UntestedPureCodeTests.Run(Check, tmp);
 ClosedTabTests.Run(Check);
 SpreadRowsTests.Run(Check);
 SessionStateTests.Run(Check);
+SessionStateTests.Expiry(Check);
+SessionStateTests.HandOver(Check);
 OpenBatchTests.Run(Check);
 WhatsNewTests.Run(Check);
 HighlightMultiplyTests.Run(Check);

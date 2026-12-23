@@ -143,6 +143,8 @@
     <Compile Include="..\..\Services\SplitLayout.cs" />
     <Compile Include="..\..\Services\WindowLaunch.cs" />
     <Compile Include="..\..\Services\OpenRequest.cs" />
+    <Compile Include="..\..\Services\ForwardedOpenQueue.cs" />
+    <Compile Include="..\..\Services\SessionRoots.cs" />
     <Compile Include="..\..\Services\ReadOnlyGate.cs" />
     <Compile Include="..\..\Services\PaperSizeNames.cs" />
     <Compile Include="..\..\Services\PdfImages.cs" />

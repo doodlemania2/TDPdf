@@ -336,9 +336,8 @@ namespace TDPdf
         /// per file, often while the first is still loading, and starting an open cancels the one in
         /// progress, so they go one at a time and only after the startup file has finished.
         /// </summary>
-        private readonly Queue<(string? Path, int? Page)> _pendingExternalPaths = new();
-        private bool _startupOpenDone;
-        private bool _openingForwarded;
+        private ForwardedOpenQueue Forwarded => _forwarded ??= new ForwardedOpenQueue(OpenForwardedPathAsync);
+        private ForwardedOpenQueue? _forwarded;
 
         public void OpenPathFromAnotherInstance(string? path, int? page = null)
         {
@@ -349,7 +348,7 @@ namespace TDPdf
             // it rather than dereferencing null and losing the file the user double-clicked.
             if (!_uiReady)
             {
-                _pendingExternalPaths.Enqueue((path, page));
+                Forwarded.Add(path, page);
                 return;
             }
 
@@ -367,22 +366,8 @@ namespace TDPdf
             Focus();
             if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
             {
-                _pendingExternalPaths.Enqueue((path, page));
-                _ = OpenPendingPathsAsync();
+                Forwarded.Add(path, page);
             }
-        }
-
-        private async Task OpenPendingPathsAsync()
-        {
-            if (!_startupOpenDone || _openingForwarded) return;
-            _openingForwarded = true;
-            try
-            {
-                while (_pendingExternalPaths.TryDequeue(out var next))
-                    if (!string.IsNullOrWhiteSpace(next.Path) && System.IO.File.Exists(next.Path))
-                        await OpenForwardedPathAsync(next.Path, next.Page);
-            }
-            finally { _openingForwarded = false; }
         }
 
         /// <summary>
@@ -390,8 +375,9 @@ namespace TDPdf
         /// otherwise vanish with the discarded task and the user's double-click would do nothing
         /// with no word why; it is caught, recorded and shown instead.
         /// </summary>
-        private async Task OpenForwardedPathAsync(string path, int? page)
+        private async Task OpenForwardedPathAsync(string? path, int? page)
         {
+            if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) return;
             try
             {
                 await OpenRequestedPathAsync(path, page);
@@ -408,15 +394,14 @@ namespace TDPdf
         /// <summary>Replays whatever arrived during startup. A no-op in the normal case.</summary>
         private void FlushPendingExternalOpen()
         {
-            _startupOpenDone = true;
-            if (_pendingExternalPaths.Count == 0) return;
-            if (ReadOnlyGate.ProcessIsReadOnly)
+            if (Forwarded.Count > 0)
             {
-                while (_pendingExternalPaths.TryDequeue(out var next)) OpenPathFromAnotherInstance(next.Path, next.Page);
-                return;
+                if (ReadOnlyGate.ProcessIsReadOnly)
+                    foreach (var (path, page) in Forwarded.TakeAll()) OpenPathFromAnotherInstance(path, page);
+                else
+                    OpenPathFromAnotherInstance(null);   // brings the window forward
             }
-            OpenPathFromAnotherInstance(null);   // brings the window forward
-            _ = OpenPendingPathsAsync();
+            Forwarded.Start();
         }
     }
 }

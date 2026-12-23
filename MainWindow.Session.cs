@@ -24,7 +24,8 @@ namespace TDPdf
         /// Launch with no file: restores the saved session straight away when "Always restore last
         /// session" is on, otherwise offers it in a bar. Nothing is offered when no saved file can be
         /// opened, and that is said instead: files that have gone are forgotten, files that cannot be
-        /// reached now are kept for next time.
+        /// reached now are kept for next time, until their drive has not answered for
+        /// <see cref="TDPdf.Services.SessionState.MaxMissedDays"/> different days in a row.
         /// </summary>
         private async Task OfferSessionRestoreAsync()
         {
@@ -35,11 +36,13 @@ namespace TDPdf
             var found = await TriageSessionAsync();
             if (!_sessionPending) return;   // answered in Settings while the files were looked up
             if (PresentationSource.FromVisual(this) is null) return;   // closed meanwhile; the session was left as it was
+            found.Unreachable = ExpireUnreachable(found.Unreachable);
             if (found.Present.Count == 0)
             {
                 _sessionOwed = found.Unreachable;
                 _sessionPending = false;
-                ReportSessionSkipped(0, found.Gone, unreachable: found.Unreachable);
+                if (found.Gone.Count > 0 || found.Unreachable.Count > 0)
+                    ReportSessionSkipped(0, found.Gone, unreachable: found.Unreachable);
                 return;
             }
             if (mode == "Yes")
