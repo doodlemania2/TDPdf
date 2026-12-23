@@ -69,6 +69,8 @@
     <Compile Include="..\..\Services\PdfRedactionHidden.cs" />
     <Compile Include="..\..\Services\PdfRedactionPictures.cs" />
     <Compile Include="..\..\Services\PdfTextSearch.cs" />
+    <Compile Include="..\..\Services\RtlReadingOrder.cs" />
+    <Compile Include="..\..\Services\TextAngle.cs" />
     <Compile Include="..\..\Services\PdfBoxExtent.cs" />
     <Compile Include="..\..\Services\TextRunService.cs" />
     <Compile Include="..\..\Services\TableExtractor.cs" />
