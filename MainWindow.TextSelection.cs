@@ -377,69 +377,17 @@ namespace TDPdf
             double sx = rd.w / runs.PdfWidth;
             double sy = rd.h / runs.PdfHeight;
 
-            // Caret order is READING order, and since column-aware ordering landed that is no
-            // longer visual order: on a two-column layout — a label column and a count column, as
-            // on a punch list — TextRunService.Build emits an entire column before starting the
-            // next. So a drag between two points a few pixels apart on screen can walk every row of
-            // both columns, and the markup commit then paints one band per line it crossed. To the
-            // user that reads as "the strikethrough crossed out multiple lines of text".
-            //
-            // The gesture the user actually made is vertical: from the line pressed to the line
-            // released. Clamping to that band means markup can never cover a line the pointer never
-            // crossed, whatever order the carets came back in. Computed in PDF space (y-up, so Top
-            // is the larger value) before the flip into canvas space below.
-            double bandTop = double.MaxValue, bandBottom = double.MinValue;
-            if (clampToGestureBand)
+            // Which lines and which stretches of them, and the clamp to the gesture's band, are
+            // worked out in the service, where the tests can reach them.
+            bool rule = _txtSelCommitTool is EditTool.Strikethrough or EditTool.Underline;
+            foreach (var box in TextRunService.SelectionBoxes(runs, start, end, clampToGestureBand, perLetterWhenTurned: rule))
             {
-                int startLineIdx = runs.Chars[start].Line;
-                int endLineIdx = runs.Chars[end - 1].Line;
-                if (startLineIdx >= 0 && startLineIdx < runs.Lines.Count &&
-                    endLineIdx >= 0 && endLineIdx < runs.Lines.Count)
-                {
-                    var a = runs.Lines[startLineIdx];
-                    var b = runs.Lines[endLineIdx];
-                    bandTop = Math.Max(a.Top, b.Top);
-                    bandBottom = Math.Min(a.Bottom, b.Bottom);
-                }
-            }
-
-            int i = start;
-            while (i < end)
-            {
-                int lineIdx = runs.Chars[i].Line;
-                if (lineIdx < 0 || lineIdx >= runs.Lines.Count) break;
-                var line = runs.Lines[lineIdx];
-                int segEnd = Math.Min(end, line.End);
-                if (segEnd <= i) break;   // defensive: never spin on malformed geometry
-
-                if (clampToGestureBand && bandTop < double.MaxValue)
-                {
-                    // Half a line of slack, so a band that clips a descender still counts as crossed.
-                    double slack = (line.Top - line.Bottom) * 0.5;
-                    if (line.Bottom > bandTop + slack || line.Top < bandBottom - slack)
-                    {
-                        i = segEnd;
-                        continue;
-                    }
-                }
-
-                // A selected caret slice runs left-to-right on an LTR line and right-to-left on an
-                // RTL one, so take the slice's physical extremes instead of assuming the first
-                // glyph is the leftmost and the last the rightmost (#170).
-                double left = double.MaxValue, right = double.MinValue;
-                for (int ci = i; ci < segEnd; ci++)
-                {
-                    if (runs.Chars[ci].Left < left) left = runs.Chars[ci].Left;
-                    if (runs.Chars[ci].Right > right) right = runs.Chars[ci].Right;
-                }
-                double h = (line.Top - line.Bottom) * sy;
-                double pad = h * 0.12;   // a touch of breathing room around the glyph box
-
-                result.Add(new Rect(left * sx,
-                                    rd.h - line.Top * sy - pad,
-                                    Math.Max((right - left) * sx, 2),
+                double h = (box.Top - box.Bottom) * sy;
+                double pad = box.Angle == 0 ? h * TextRunService.SelectionPad : 0;   // a touch of breathing room around the glyph box
+                result.Add(new Rect(box.Left * sx,
+                                    rd.h - box.Top * sy - pad,
+                                    Math.Max((box.Right - box.Left) * sx, 2),
                                     Math.Max(h + pad * 2, 2)));
-                i = segEnd;
             }
             return result;
         }

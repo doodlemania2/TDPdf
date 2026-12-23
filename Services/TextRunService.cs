@@ -1,13 +1,16 @@
 using System.IO;
 using System.Text;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.WordExtractor;
+using UglyToad.PdfPig.Util;
 
 namespace TDPdf.Services
 {
     /// <summary>
     /// One selectable character on a page, in reading order. Coordinates are PDF space (points,
     /// bottom-left origin) — the same space the search-highlight and region-extraction paths work
-    /// in, so a selection quad lands exactly where a search highlight for the same word lands.
+    /// in, so a selection quad lands exactly where a search highlight for the same word lands. On a
+    /// turned line they are in that line's own frame (<see cref="RunLine.Angle"/>).
     /// </summary>
     internal readonly struct RunChar
     {
@@ -19,10 +22,12 @@ namespace TDPdf.Services
         public readonly int Word;
         /// <summary>Index into <see cref="PageTextRuns.Lines"/> of the line this character sits on.</summary>
         public readonly int Line;
+        /// <summary>True when the character is read right to left, whatever its line does.</summary>
+        public readonly bool RightToLeft;
 
-        public RunChar(string value, double left, double right, int word, int line)
+        public RunChar(string value, double left, double right, int word, int line, bool rightToLeft = false)
         {
-            Value = value; Left = left; Right = right; Word = word; Line = line;
+            Value = value; Left = left; Right = right; Word = word; Line = line; RightToLeft = rightToLeft;
         }
     }
 
@@ -46,6 +51,14 @@ namespace TDPdf.Services
         /// page that mixes scripts gets each line's own direction without a document-wide setting.
         /// </summary>
         public bool RightToLeft;
+        /// <summary>True when part of the line runs the other way (a number in a Hebrew line, a Hebrew name in an English one), so reading order is not left-to-right order.</summary>
+        public bool Mixed;
+        /// <summary>
+        /// The direction the line is read in, in degrees counter-clockwise; 0 for upright text. Left,
+        /// Right, Top and Bottom, and the line's characters, are in the frame turned by it
+        /// (<see cref="TextAngle.ToFrame"/>), where the line reads straight across.
+        /// </summary>
+        public int Angle;
         public int End => Start + Count;
     }
 
@@ -75,6 +88,10 @@ namespace TDPdf.Services
     /// Multi-column pages are handled: the raw vertical bands are re-ordered column-aware before the
     /// characters are flattened, so a drag down the left column of a two-column page no longer sweeps
     /// its right-hand neighbour and the copied text comes out column by column (#185).
+    ///
+    /// Text that is turned on the page (a rotated page, a label up the side of a drawing) is read in
+    /// its own direction: letters are first sorted by that direction, each direction's lines are built
+    /// in the frame turned to it, and the direction most of the page uses comes first.
     ///
     /// Known limitations, shared with the search highlights this deliberately mirrors:
     /// • In-memory page rotation is not applied to the boxes.
@@ -176,30 +193,122 @@ namespace TDPdf.Services
         /// </summary>
         /// <param name="words">The band's words. Sorted left-to-right in place by this method.</param>
         internal static List<List<UglyToad.PdfPig.Content.Word>> SplitAtColumnGaps(
-            List<UglyToad.PdfPig.Content.Word> words)
+            List<UglyToad.PdfPig.Content.Word> words) =>
+            SplitAtColumnGaps(words, w => LeftOf(w.BoundingBox), w => RightOf(w.BoundingBox), w => w.Text);
+
+        private static List<List<T>> SplitAtColumnGaps<T>(
+            List<T> words, Func<T, double> leftOf, Func<T, double> rightOf, Func<T, string> textOf)
         {
-            var segments = new List<List<UglyToad.PdfPig.Content.Word>>();
+            var segments = new List<List<T>>();
             if (words.Count == 0) return segments;
 
-            words.Sort((a, b) => LeftOf(a.BoundingBox).CompareTo(LeftOf(b.BoundingBox)));
+            words.Sort((a, b) => leftOf(a).CompareTo(leftOf(b)));
 
             double totalWidth = 0;
             int totalChars = 0;
             foreach (var w in words)
             {
-                totalWidth += RightOf(w.BoundingBox) - LeftOf(w.BoundingBox);
-                totalChars += Math.Max(1, w.Text.Length);
+                totalWidth += rightOf(w) - leftOf(w);
+                totalChars += Math.Max(1, textOf(w).Length);
             }
             double gapThreshold = Math.Max(10, (totalChars > 0 ? totalWidth / totalChars : 5) * 3);
 
             segments.Add([words[0]]);
             for (int i = 1; i < words.Count; i++)
             {
-                if (LeftOf(words[i].BoundingBox) - RightOf(words[i - 1].BoundingBox) > gapThreshold)
+                if (leftOf(words[i]) - rightOf(words[i - 1]) > gapThreshold)
                     segments.Add([]);
                 segments[^1].Add(words[i]);
             }
             return segments;
+        }
+
+        /// <summary>A letter of a <see cref="PlacedWord"/>, in the same frame.</summary>
+        private readonly record struct PlacedLetter(string Value, double Left, double Right);
+
+        /// <summary>A word in the frame of the direction it is read in.</summary>
+        private sealed class PlacedWord
+        {
+            public readonly string Text;
+            public readonly List<PlacedLetter> Letters;
+            public readonly double Left, Bottom, Right, Top;
+            /// <summary>The word as the page has it.</summary>
+            public readonly UglyToad.PdfPig.Content.Word Source;
+
+            public PlacedWord(UglyToad.PdfPig.Content.Word word, int angle)
+            {
+                Source = word;
+                Letters = word.Letters.Select(l =>
+                {
+                    var (left, _, right, _) = TextAngle.BoxToFrame(angle, l.BoundingBox);
+                    return new PlacedLetter(l.Value, left, right);
+                }).ToList();
+                if (angle == 0)
+                {
+                    Text = word.Text;
+                    (Left, Bottom, Right, Top) = PdfBoxExtent.Of(word.BoundingBox);
+                    return;
+                }
+                // The word's own box and text are only right for text that reads across the page.
+                Text = string.Concat(Letters.OrderBy(l => l.Left).Select(l => l.Value));
+                var boxes = word.Letters.Select(l => TextAngle.BoxToFrame(angle, l.BoundingBox)).ToList();
+                Left = boxes.Min(b => b.Left); Right = boxes.Max(b => b.Right);
+                Bottom = boxes.Min(b => b.Bottom); Top = boxes.Max(b => b.Top);
+            }
+        }
+
+        /// <summary>
+        /// The page's words, one group per direction text is read in, the most used direction first.
+        /// A page of upright text is one group holding exactly what <c>GetWords()</c> returns.
+        /// </summary>
+        /// <remarks>
+        /// The default extractor reads the page in rows, which takes turned lines apart letter by
+        /// letter, so turned text goes to the nearest-neighbour one, as in <see cref="PdfTextSearch"/>.
+        /// Lines at odd angles rarely agree to the degree; those within three degrees go together.
+        /// </remarks>
+        private static List<(int Angle, List<PlacedWord> Words)> WordsByDirection(UglyToad.PdfPig.Content.Page page)
+        {
+            const int alike = 3;
+            var groups = new List<(int Angle, List<UglyToad.PdfPig.Content.Letter> Letters)>();
+            foreach (var letter in page.Letters)
+            {
+                if (string.IsNullOrWhiteSpace(letter.Value)) continue;
+                int angle = TextAngle.Of(letter);
+                if (groups.FindIndex(g => g.Angle == angle || angle % 90 != 0 && g.Angle % 90 != 0
+                        && Math.Abs(g.Angle - angle) <= alike) is >= 0 and int at) groups[at].Letters.Add(letter);
+                else groups.Add((angle, new List<UglyToad.PdfPig.Content.Letter> { letter }));
+            }
+            if (groups.All(g => g.Angle == 0 && !Leans(g.Letters)))
+                return new() { (0, page.GetWords().Select(w => new PlacedWord(w, 0)).ToList()) };
+
+            return groups.OrderByDescending(g => g.Letters.Count).ThenBy(g => g.Angle).Select(g =>
+            {
+                // The spaces go in too: they are what separates words set without a gap.
+                var letters = page.Letters.Where(l => string.IsNullOrWhiteSpace(l.Value)
+                    ? TextAngle.Of(l) == g.Angle : g.Letters.Contains(l)).ToList();
+                IWordExtractor extractor = g.Angle == 0 && !Leans(g.Letters) ? DefaultWordExtractor.Instance : NearestNeighbourWordExtractor.Instance;
+                return (g.Angle, extractor.GetWords(letters)
+                    .Where(w => !string.IsNullOrWhiteSpace(w.Text)).Select(w => new PlacedWord(w, g.Angle)).ToList());
+            }).ToList();
+        }
+
+        /// <summary>True when most of the letters climb or fall along their line, as on a scan fed in crooked: too much for the row-by-row extractor.</summary>
+        private static bool Leans(List<UglyToad.PdfPig.Content.Letter> letters) =>
+            letters.Count(l => Math.Abs(l.EndBaseLine.Y - l.StartBaseLine.Y) > 0.01 * Math.Abs(l.EndBaseLine.X - l.StartBaseLine.X)) * 2 > letters.Count;
+
+        /// <summary>The steps of a line that holds right-to-left letters, or null for any other line.</summary>
+        private static List<RtlReadingOrder.Step>? ReadingOrder(IReadOnlyList<PlacedWord> words, bool rtl, out List<PlacedLetter> letters)
+        {
+            letters = new List<PlacedLetter>();
+            if (!words.Any(w => w.Letters.Any(l => RtlReadingOrder.HasRightToLeft(l.Value)))) return null;
+            var glyphs = new List<RtlReadingOrder.Glyph>();
+            for (int w = 0; w < words.Count; w++)
+                foreach (var l in words[w].Letters)
+                {
+                    letters.Add(l);
+                    glyphs.Add(new RtlReadingOrder.Glyph(l.Value, l.Left, l.Right, w));
+                }
+            return RtlReadingOrder.Order(glyphs, rtl);
         }
 
         /// <summary>
@@ -208,8 +317,8 @@ namespace TDPdf.Services
         /// result is the same tuple shape, reordered so the flattened character list reads one
         /// column at a time.
         /// </summary>
-        private static List<(List<UglyToad.PdfPig.Content.Word> Words, double Top, double Bottom)>
-            OrderColumnAware(List<(List<UglyToad.PdfPig.Content.Word> Words, double Top, double Bottom)> bands)
+        private static List<(List<PlacedWord> Words, double Top, double Bottom)>
+            OrderColumnAware(List<(List<PlacedWord> Words, double Top, double Bottom)> bands)
         {
             if (bands.Count < 2) return bands;
 
@@ -220,14 +329,14 @@ namespace TDPdf.Services
             foreach (var (ws, _, _) in bands)
                 foreach (var w in ws)
                 {
-                    if (LeftOf(w.BoundingBox) < textL) textL = LeftOf(w.BoundingBox);
-                    if (RightOf(w.BoundingBox) > textR) textR = RightOf(w.BoundingBox);
+                    if (w.Left < textL) textL = w.Left;
+                    if (w.Right > textR) textR = w.Right;
                 }
             double wideW = (textR - textL) * 0.62;   // spans most of the text width = not a column line
 
-            var reordered = new List<(List<UglyToad.PdfPig.Content.Word>, double, double)>();
+            var reordered = new List<(List<PlacedWord>, double, double)>();
             // Segments waiting to be grouped into columns: everything since the last wide segment.
-            var pending = new List<(List<UglyToad.PdfPig.Content.Word> Words, double Top, double Bottom, double L, double R, int Band)>();
+            var pending = new List<(List<PlacedWord> Words, double Top, double Bottom, double L, double R, int Band)>();
             // How many bands in the open group actually held two or more side-by-side segments —
             // the only direct evidence that a gutter exists. See the guard inside Flush.
             int gutterBands = 0;
@@ -322,13 +431,13 @@ namespace TDPdf.Services
 
             for (int bi = 0; bi < bands.Count; bi++)
             {
-                var segments = SplitAtColumnGaps(bands[bi].Words);
+                var segments = SplitAtColumnGaps(bands[bi].Words, w => w.Left, w => w.Right, w => w.Text);
                 foreach (var sws in segments)
                 {
                     double sT = double.MinValue, sB = double.MaxValue, sL = double.MaxValue, sR = double.MinValue;
                     foreach (var w in sws)
                     {
-                        var (bl, bb, br, bt) = PdfBoxExtent.Of(w.BoundingBox);
+                        var (bl, bb, br, bt) = (w.Left, w.Bottom, w.Right, w.Top);
                         if (bt > sT) sT = bt;
                         if (bb < sB) sB = bb;
                         if (bl < sL) sL = bl;
@@ -348,21 +457,27 @@ namespace TDPdf.Services
             return reordered;
         }
 
-        private static PageTextRuns Build(UglyToad.PdfPig.Content.Page page)
+        internal static PageTextRuns Build(UglyToad.PdfPig.Content.Page page)
         {
             var result = new PageTextRuns { PdfWidth = page.Width, PdfHeight = page.Height };
-            var words = page.GetWords().ToList();
-            if (words.Count == 0) return result;
+            int wordOrdinal = 0;
+            foreach (var (angle, words) in WordsByDirection(page))
+                if (words.Count > 0) AddLines(result, words, angle, ref wordOrdinal);
+            return result;
+        }
 
+        /// <summary>Adds the lines of the words read in one direction, in reading order.</summary>
+        private static void AddLines(PageTextRuns result, List<PlacedWord> words, int angle, ref int wordOrdinal)
+        {
             // Group words into lines: a word joins a line when its vertical band overlaps the
             // line's band by at least half the smaller of the two heights. Bands grow as members
             // join, so a line assembled left-to-right tolerates mixed font sizes.
-            var lineWords = new List<(List<UglyToad.PdfPig.Content.Word> Words, double Top, double Bottom)>();
+            var lineWords = new List<(List<PlacedWord> Words, double Top, double Bottom)>();
             foreach (var w in words)
             {
                 // Corner extent, not raw Top/Bottom: upside-down text has Top below Bottom, which
                 // made minH negative so its words never joined a line (upstream #437).
-                var (_, wBottom, _, wTop) = PdfBoxExtent.Of(w.BoundingBox);
+                double wBottom = w.Bottom, wTop = w.Top;
                 int found = -1;
                 for (int i = 0; i < lineWords.Count; i++)
                 {
@@ -373,7 +488,7 @@ namespace TDPdf.Services
                 }
                 if (found < 0)
                 {
-                    lineWords.Add((new List<UglyToad.PdfPig.Content.Word> { w }, wTop, wBottom));
+                    lineWords.Add((new List<PlacedWord> { w }, wTop, wBottom));
                 }
                 else
                 {
@@ -406,15 +521,10 @@ namespace TDPdf.Services
             // title/two-column/footer paper, a three-column layout and an invoice table.
             lineWords = OrderColumnAware(lineWords);
 
-            int wordOrdinal = 0;
             for (int li = 0; li < lineWords.Count; li++)
             {
                 var (ws, top, bottom) = lineWords[li];
                 bool rtl = IsRightToLeftText(ws.Select(w => w.Text));
-                ws.Sort(rtl
-                    ? (a, b) => RightOf(b.BoundingBox).CompareTo(RightOf(a.BoundingBox))
-                    : (a, b) => LeftOf(a.BoundingBox).CompareTo(LeftOf(b.BoundingBox)));
-
                 // The line index stored on each character is the index this line will occupy in
                 // result.Lines, which is only the same as li while no line has been skipped.
                 int lineIndex = result.Lines.Count;
@@ -424,21 +534,35 @@ namespace TDPdf.Services
                     Top = top,
                     Bottom = bottom,
                     RightToLeft = rtl,
+                    Angle = angle,
                 };
-                foreach (var w in ws)
+                if (ReadingOrder(ws, rtl, out var placed) is { } steps)
                 {
-                    // Letters arrive in the content stream's order, which for RTL runs is not the
-                    // visual order, so they are re-sorted into the line's reading direction too.
-                    var letters = w.Letters.ToList();
-                    letters.Sort(rtl
-                        ? (a, b) => RightOf(b.BoundingBox).CompareTo(RightOf(a.BoundingBox))
-                        : (a, b) => LeftOf(a.BoundingBox).CompareTo(LeftOf(b.BoundingBox)));
-                    foreach (var letter in letters)
+                    // Right-to-left letters are stored in whatever order the producer painted them,
+                    // and a number or a Latin word among them runs the other way, so the whole line
+                    // is put into reading order at once.
+                    foreach (var step in steps)
                     {
-                        var (l, _, r, _) = PdfBoxExtent.Of(letter.BoundingBox);
-                        result.Chars.Add(new RunChar(letter.Value, l, r, wordOrdinal, lineIndex));
+                        if (step.Index < 0) { wordOrdinal++; continue; }
+                        var l = placed[step.Index];
+                        result.Chars.Add(new RunChar(step.Value, l.Left, l.Right, wordOrdinal, lineIndex, step.RightToLeft));
+                        line.Mixed |= step.RightToLeft != rtl;
                     }
                     wordOrdinal++;
+                }
+                else
+                {
+                    ws.Sort((a, b) => a.Left.CompareTo(b.Left));
+                    foreach (var w in ws)
+                    {
+                        // Letters arrive in the content stream's order, which need not be the visual
+                        // order, so they are re-sorted into the line's reading direction too.
+                        var letters = w.Letters.ToList();
+                        letters.Sort((a, b) => a.Left.CompareTo(b.Left));
+                        foreach (var letter in letters)
+                            result.Chars.Add(new RunChar(letter.Value, letter.Left, letter.Right, wordOrdinal, lineIndex));
+                        wordOrdinal++;
+                    }
                 }
                 line.Count = result.Chars.Count - line.Start;
                 if (line.Count == 0) continue;
@@ -454,7 +578,69 @@ namespace TDPdf.Services
                 line.Right = maxRight;
                 result.Lines.Add(line);
             }
-            return result;
+        }
+
+        // ── The rectangle marquee ───────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The text of the words whose centre lies in <paramref name="region"/> (the page as
+        /// displayed), line by line in reading order.
+        /// </summary>
+        /// <remarks>
+        /// Deliberately NOT column-aware, unlike the flowing selection (#185). This serves the
+        /// rectangle marquee, where the user has already drawn the region by hand: the words are an
+        /// arbitrary geometric subset, so there is no page text width to measure "spans most of the
+        /// width" against and no way to tell a marquee that deliberately crossed a gutter from one
+        /// that did not. Drag inside a single column and a pure row sweep is already the right
+        /// answer; to read a whole two-column page in order, use the flowing selection instead.
+        /// </remarks>
+        internal static string TextInRegion(UglyToad.PdfPig.Content.Page page, PdfiumInterop.PdfRect region, out int wordCount)
+        {
+            wordCount = 0;
+            var parts = new List<string>();
+            foreach (var (_, all) in WordsByDirection(page))
+            {
+                var words = all.Where(w =>
+                {
+                    var b = PdfBoxExtent.Of(w.Source.BoundingBox);
+                    return PdfPageGeometry.ContainsCenter(region, b.Left, b.Bottom, b.Right, b.Top);
+                }).ToList();
+                if (words.Count == 0) continue;
+                wordCount += words.Count;
+                parts.Add(LinesToText(words));
+            }
+            return string.Join("\n", parts);
+        }
+
+        /// <summary>
+        /// Sorts words top to bottom, groups them into lines by a threshold of about 40% of the
+        /// average word height, so words on slightly different baselines still land on one line, and
+        /// reads each line in its own direction.
+        /// </summary>
+        private static string LinesToText(List<PlacedWord> source)
+        {
+            var words = source.OrderByDescending(w => w.Top).ThenBy(w => w.Left).ToList();
+            double thresh = Math.Max(4.0, words.Average(w => w.Top - w.Bottom) * 0.4);
+
+            var lines = new List<List<PlacedWord>>();
+            double lineY = double.MaxValue;
+            foreach (var w in words)
+            {
+                if (Math.Abs(w.Top - lineY) > thresh)
+                {
+                    lines.Add([]);
+                    lineY = w.Top;
+                }
+                lines[^1].Add(w);
+            }
+
+            return string.Join("\n", lines.Select(line =>
+            {
+                if (ReadingOrder(line, IsRightToLeftText(line.Select(w => w.Text)), out _) is { } steps)
+                    return string.Concat(steps.Select(s => s.Value));
+                // Re-sorted by X, in case the sort by top pulled words out of order within a line.
+                return string.Join(" ", line.OrderBy(w => w.Left).Select(w => w.Text));
+            }));
         }
 
         private static double LeftOf(UglyToad.PdfPig.Core.PdfRectangle r) => PdfBoxExtent.LeftOf(r);
@@ -493,8 +679,9 @@ namespace TDPdf.Services
             const double slop = 2.0;   // PDF points
             foreach (var line in runs.Lines)
             {
-                if (y <= line.Top + slop && y >= line.Bottom - slop &&
-                    x >= line.Left - slop && x <= line.Right + slop)
+                var (lx, ly) = TextAngle.ToFrame(line.Angle, x, y);
+                if (ly <= line.Top + slop && ly >= line.Bottom - slop &&
+                    lx >= line.Left - slop && lx <= line.Right + slop)
                     return true;
             }
             return false;
@@ -509,6 +696,23 @@ namespace TDPdf.Services
         {
             if (runs.Lines.Count == 0) return 0;
 
+            // Text read in different directions: only the direction of the nearest line counts, and
+            // the point is put in its frame. On a page of upright text that is every line, unchanged.
+            var lines = runs.Lines;
+            int angle = lines[0].Angle;
+            if (lines.Any(l => l.Angle != angle))
+            {
+                angle = lines.MinBy(l =>
+                {
+                    var (lx, ly) = TextAngle.ToFrame(l.Angle, x, y);
+                    double dx = Math.Max(0, Math.Max(l.Left - lx, lx - l.Right));
+                    double dy = Math.Max(0, Math.Max(l.Bottom - ly, ly - l.Top));
+                    return dx * dx + dy * dy;
+                })!.Angle;
+                lines = lines.Where(l => l.Angle == angle).ToList();
+            }
+            (x, y) = TextAngle.ToFrame(angle, x, y);
+
             // Since #185 several lines can share a Y band — that is exactly what a two-column page
             // is — so a vertical hit is no longer enough to identify the line: the first match in
             // reading order is always the LEFT column's, and a click in the right column would
@@ -520,7 +724,7 @@ namespace TDPdf.Services
             double bestDx = double.MaxValue;
             RunLine? nearLine = null;
             double bestDy = double.MaxValue;
-            foreach (var line in runs.Lines)
+            foreach (var line in lines)
             {
                 if (y <= line.Top && y >= line.Bottom)
                 {
@@ -540,10 +744,28 @@ namespace TDPdf.Services
             if (target is null) return 0;
 
             // Entirely above the first line -> page start; entirely below the last -> page end.
-            var first = runs.Lines[0];
-            var last = runs.Lines[runs.Lines.Count - 1];
-            if (y > first.Top && ReferenceEquals(target, first) && x < first.Left) return 0;
-            if (y < last.Bottom && ReferenceEquals(target, last) && x > last.Right) return runs.Chars.Count;
+            var first = lines[0];
+            var last = lines[lines.Count - 1];
+            if (y > first.Top && ReferenceEquals(target, first) && x < first.Left) return first.Start;
+            if (y < last.Bottom && ReferenceEquals(target, last) && x > last.Right) return last.End;
+
+            // Where part of a line runs the other way the carets do not follow x at all: take the
+            // character under the point, and the side of it the point is on in that character's own
+            // direction. Past either end is still the start or the end of the line.
+            if (target.Mixed && x > target.Left && x < target.Right)
+            {
+                int nearest = target.Start;
+                double best = double.MaxValue;
+                for (int i = target.Start; i < target.End; i++)
+                {
+                    var c = runs.Chars[i];
+                    double d = Math.Max(0, Math.Max(c.Left - x, x - c.Right));
+                    if (d < best) { best = d; nearest = i; }
+                }
+                var hit = runs.Chars[nearest];
+                double mid = (hit.Left + hit.Right) / 2;
+                return (hit.RightToLeft ? x > mid : x < mid) ? nearest : nearest + 1;
+            }
 
             // On an RTL line the caret grows leftward, so every comparison mirrors (#170).
             if (target.RightToLeft)
@@ -568,6 +790,117 @@ namespace TDPdf.Services
                 if (x < mid) return i;
             }
             return target.End;
+        }
+
+        /// <summary>
+        /// One piece of a selection. Upright text gives the line's own band, unpadded; for turned text
+        /// (<paramref name="Angle"/> is not 0) it is the upright box on the page around the piece, with
+        /// the breathing room already in it.
+        /// </summary>
+        internal readonly record struct SelectionBox(int Angle, double Left, double Bottom, double Right, double Top);
+
+        /// <summary>The share of a line's height added above and below a selection box.</summary>
+        internal const double SelectionPad = 0.12;
+
+        /// <summary>
+        /// What the caret range [start, end) covers on the page: one box per line, or more where the
+        /// range is not one stretch of the line (a number inside Hebrew).
+        /// </summary>
+        /// <param name="clampToGestureBand">
+        /// Drop lines outside the band the pointer actually crossed. Caret order is READING order,
+        /// and on a two-column layout (a label column and a count column, as on a punch list)
+        /// <see cref="Build"/> emits an entire column before starting the next. So a drag between two
+        /// points a few pixels apart on screen can walk every row of both columns, and a markup commit
+        /// would then paint one band per line it crossed, which reads as "the strikethrough crossed
+        /// out multiple lines of text". The gesture the user made runs from the line pressed to the
+        /// line released, and clamping to that band means markup can never cover a line the pointer
+        /// never crossed, whatever order the carets came back in.
+        /// </param>
+        /// <param name="perLetterWhenTurned">
+        /// One box per character on turned lines, for a mark drawn as a horizontal rule: across the
+        /// box of a whole sideways line it would be one short dash.
+        /// </param>
+        internal static List<SelectionBox> SelectionBoxes(
+            PageTextRuns runs, int start, int end, bool clampToGestureBand, bool perLetterWhenTurned)
+        {
+            var result = new List<SelectionBox>();
+            start = Math.Max(0, start);
+            end = Math.Min(end, runs.Chars.Count);
+            if (start >= end) return result;
+
+            RunLine? a = null, b = null;
+            if (clampToGestureBand)
+            {
+                int first = runs.Chars[start].Line, last = runs.Chars[end - 1].Line;
+                if (first >= 0 && first < runs.Lines.Count && last >= 0 && last < runs.Lines.Count)
+                    (a, b) = (runs.Lines[first], runs.Lines[last]);
+            }
+
+            int i = start;
+            while (i < end)
+            {
+                int lineIdx = runs.Chars[i].Line;
+                if (lineIdx < 0 || lineIdx >= runs.Lines.Count) break;
+                var line = runs.Lines[lineIdx];
+                int from = i, to = Math.Min(end, line.End);
+                if (to <= i) break;   // defensive: never spin on malformed geometry
+                i = to;
+                if (a is not null && b is not null && !InBand(line, a, b)) continue;
+
+                bool perLetter = line.Angle != 0 && (perLetterWhenTurned || line.Angle % 90 != 0);
+                double pad = line.Angle == 0 ? 0 : (line.Top - line.Bottom) * SelectionPad;
+                foreach (var (left, right) in Stretches(runs, line, from, to, perLetter))
+                {
+                    var box = TextAngle.BoxToPage(line.Angle, left, line.Bottom - pad, right, line.Top + pad);
+                    result.Add(new SelectionBox(line.Angle, box.Left, box.Bottom, box.Right, box.Top));
+                }
+            }
+            return result;
+        }
+
+        // Half a line of slack, so a band that clips a descender still counts as crossed.
+        private static bool InBand(RunLine line, RunLine a, RunLine b)
+        {
+            if (a.Angle == b.Angle && line.Angle != a.Angle) return false;
+            double top, bottom, aTop, aBottom, bTop, bBottom;
+            if (a.Angle == b.Angle)
+                (top, bottom, aTop, aBottom, bTop, bBottom) = (line.Top, line.Bottom, a.Top, a.Bottom, b.Top, b.Bottom);
+            else
+            {
+                // Pressed on upright text and released on turned text, or the reverse: the band is on the page.
+                (_, bottom, _, top) = TextAngle.BoxToPage(line.Angle, line.Left, line.Bottom, line.Right, line.Top);
+                (_, aBottom, _, aTop) = TextAngle.BoxToPage(a.Angle, a.Left, a.Bottom, a.Right, a.Top);
+                (_, bBottom, _, bTop) = TextAngle.BoxToPage(b.Angle, b.Left, b.Bottom, b.Right, b.Top);
+            }
+            double slack = (top - bottom) * 0.5;
+            return bottom <= Math.Max(aTop, bTop) + slack && top >= Math.Min(aBottom, bBottom) - slack;
+        }
+
+        /// <summary>The extents along a line of its characters [from, to): one, unless something unselected lies between them.</summary>
+        private static IEnumerable<(double Left, double Right)> Stretches(
+            PageTextRuns runs, RunLine line, int from, int to, bool perLetter)
+        {
+            if (perLetter)
+            {
+                for (int i = from; i < to; i++) yield return (runs.Chars[i].Left, runs.Chars[i].Right);
+                yield break;
+            }
+            double left = double.MaxValue, right = double.MinValue;
+            // Off a mixed line the slice is one stretch, read from its left or from its right end, so
+            // its physical extremes are all there is to know (#170).
+            var order = Enumerable.Range(line.Start, line.Count);
+            if (line.Mixed) order = order.OrderBy(i => runs.Chars[i].Left + runs.Chars[i].Right);
+            foreach (int i in order)
+            {
+                if (i < from || i >= to)
+                {
+                    if (line.Mixed && left <= right) { yield return (left, right); left = double.MaxValue; right = double.MinValue; }
+                    continue;
+                }
+                left = Math.Min(left, runs.Chars[i].Left);
+                right = Math.Max(right, runs.Chars[i].Right);
+            }
+            if (left <= right) yield return (left, right);
         }
 
         /// <summary>

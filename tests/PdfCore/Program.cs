@@ -274,6 +274,8 @@ OpaquePixelsTests.Run(Check, tmp);
 OcrTextFitTests.Run(Check, tmp);
 TextSearch.Run(Check, tmp);
 RtlSearch.Run(Check, tmp);
+TurnedText.Run(Check, tmp);
+TurnedSelection.Run(Check, tmp);
 SearchNormalise.Run(Check);
 InvertedText.Run(Check, tmp);
 NightModeImages.Run(Check, tmp);

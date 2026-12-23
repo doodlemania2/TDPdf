@@ -75,6 +75,10 @@ internal static class RtlSearch
         Finds(Check, label, path, "\u05D5\u05DC", 2);   // inside a word, and not where its letters stand the other way round
         Check($"{label}: a word that is not there is not found", Find(path, "\u05D0\u05D1\u05D2").Count == 0, "");
 
+        using var pig = UglyToad.PdfPig.PdfDocument.Open(path);
+        var runs = TextRunService.Build(pig.GetPage(1));
+        string copied = TextRunService.TextForRange(runs, 0, runs.Chars.Count, out _).Replace("\r\n", "\n");
+        Check($"{label}: copying gives the text as it is read", copied == first + "\n" + second, copied.Replace("\n", " | "));
     }
 
     private static void Turned(Action<string, bool, string> Check, string tmp)
@@ -108,6 +112,10 @@ internal static class RtlSearch
         Finds(Check, "Hebrew name in an English line", path, "300");
         Finds(Check, "Hebrew name in an English line", path, "on 12 May");
         Finds(Check, "Hebrew name in an English line", path, $"to {Shalom}");
+        using var pig = UglyToad.PdfPig.PdfDocument.Open(path);
+        var runs = TextRunService.Build(pig.GetPage(1));
+        string copied = TextRunService.TextForRange(runs, 0, runs.Chars.Count, out _);
+        Check("Hebrew name in an English line: copying keeps the order it is read in", copied == line, copied);
     }
 
     private static void Redacted(Action<string, bool, string> Check, string tmp)

@@ -5995,25 +5995,17 @@ namespace TDPdf
                     canvasBounds.X, canvasBounds.Y, canvasBounds.Width, canvasBounds.Height,
                     renderW, renderH, page.Width, page.Height);
 
-                var words = page.GetWords()
-                    .Where(w =>
-                    {
-                        var b = PdfBoxExtent.Of(w.BoundingBox);
-                        return PdfPageGeometry.ContainsCenter(region, b.Left, b.Bottom, b.Right, b.Top);
-                    })
-                    .ToList();
-
-                if (words.Count == 0)
+                string text = TextRunService.TextInRegion(page, region, out int wordCount);
+                if (wordCount == 0)
                 {
                     SetStatus("No text found in selection");
                     ClearTextSelection();
                     return;
                 }
 
-                _selectedText = WordsToText(words);
+                _selectedText = text;
 
                 Clipboard.SetText(_selectedText);
-                int wordCount = words.Count;
                 SetStatus($"Copied {wordCount} word(s) to clipboard");
             }
             catch (Exception ex)
@@ -6021,52 +6013,6 @@ namespace TDPdf
                 SetStatus($"Text extraction error: {ex.Message}");
                 ClearTextSelection();
             }
-        }
-
-        /// <summary>
-        /// Converts a collection of PdfPig words to a properly ordered string.
-        /// Sorts top-to-bottom then left-to-right, groups into lines using a
-        /// dynamic threshold (~40% of average word height) so words at slightly
-        /// different baselines still land on the correct line.
-        ///
-        /// Deliberately NOT column-aware, unlike the flowing selection (#185). This serves the
-        /// rectangle marquee, where the user has already drawn the region by hand: the words are an
-        /// arbitrary geometric subset, so there is no page text width to measure "spans most of the
-        /// width" against and no way to tell a marquee that deliberately crossed a gutter from one
-        /// that did not. Drag inside a single column and a pure row sweep is already the right
-        /// answer; to read a whole two-column page in order, use the flowing selection instead.
-        /// </summary>
-        private static string WordsToText(IEnumerable<UglyToad.PdfPig.Content.Word> source)
-        {
-            // Corner min/max, not PdfPig's raw Top/Left/Height: those are wrong for quarter-turned,
-            // upside-down or mirrored text (negative heights, lines that never group).
-            var words = source
-                .Select(w => (Word: w, Box: PdfBoxExtent.Of(w.BoundingBox)))
-                .OrderByDescending(x => x.Box.Top)
-                .ThenBy(x => x.Box.Left)
-                .ToList();
-            if (words.Count == 0) return string.Empty;
-
-            // Dynamic threshold: 40% of average word height, minimum 4 PDF units
-            double avgH = words.Average(x => x.Box.Top - x.Box.Bottom);
-            double thresh = Math.Max(4.0, avgH * 0.4);
-
-            var lines = new List<List<(UglyToad.PdfPig.Content.Word Word, (double Left, double Bottom, double Right, double Top) Box)>>();
-            double lineY = double.MaxValue;
-            foreach (var x in words)
-            {
-                if (Math.Abs(x.Box.Top - lineY) > thresh)
-                {
-                    lines.Add([]);
-                    lineY = x.Box.Top;
-                }
-                lines[^1].Add(x);
-            }
-
-            // Re-sort each line by X in case the top-Y sort caused any grouping
-            // to pull words into the wrong order within a line.
-            return string.Join("\n", lines.Select(l =>
-                string.Join(" ", l.OrderBy(x => x.Box.Left).Select(x => x.Word.Text))));
         }
 
         // ============================================================
