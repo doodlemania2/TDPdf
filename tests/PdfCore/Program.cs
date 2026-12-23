@@ -291,6 +291,7 @@ SettingsShortcutTests.Run(Check);
 PromptDefaults.Run(Check);
 InstallLockTests.Run(Check, tmp);
 CleanupSecurity.Run(Check, tmp);
+OutputGuardTests.Run(Check, tmp);
 AnnotationBakeTests.Run(Check, tmp);
 StampTests.Run(Check, tmp);
 WatermarkTests.Run(Check, tmp);

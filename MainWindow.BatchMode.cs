@@ -25,7 +25,8 @@ namespace TDPdf
     // is "a TDPdf save does not degrade standards conformance".
     //
     // Exit codes: 0 = every file OK or SKIP, 1 = at least one FAIL
-    // (file opened but the save failed), 2 = bad usage or bad paths.
+    // (file opened but the save failed), 2 = bad usage or bad paths, which
+    // includes an output (or log) that is one of the inputs: nothing is written then.
     //
     // Invoked from App.OnStartup BEFORE the single-instance mutex, so a batch
     // run works even while a GUI instance is open and never forwards to it.
@@ -122,6 +123,12 @@ namespace TDPdf
                 con.WriteLine($"Input not found: {input}");
                 return 2;
             }
+
+            // Checked for the whole run before the first save: a file must never be resaved over itself or
+            // over another file of the same run, and the log must not land on one either.
+            var outputs = work.Select(w => w.Dst);
+            if (!string.IsNullOrWhiteSpace(logPath)) outputs = outputs.Append(Path.GetFullPath(logPath));
+            if (TDPdf.Services.OutputGuard.Refuse(con, work.Select(w => w.Src), outputs)) return 2;
 
             var log = new List<string> { "File,Status,Detail" };
             int ok = 0, skip = 0, fail = 0;

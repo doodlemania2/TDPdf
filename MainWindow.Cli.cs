@@ -51,7 +51,8 @@ namespace TDPdf
         // an empty value, so the commands just probe them with options.ContainsKey.
         //   --quiet         (--batch-resave)
         //   --transparent   (--to-image, png only)
-        //   --overwrite, --no-pictures, --keep-headers, --no-fonts   (--export-epub)
+        //   --overwrite     (--split, --export-epub)
+        //   --no-pictures, --keep-headers, --no-fonts   (--export-epub)
 
         // Temp files a CLI run creates (decrypt copies, flatten sources); deleted in TryRunCli's finally.
         private static readonly List<string> _cliTemps = new();
@@ -101,7 +102,7 @@ namespace TDPdf
                         exitCode = CliExtractPages(positionals, con);
                         break;
                     case "--split":
-                        exitCode = CliSplit(positionals, con);
+                        exitCode = CliSplit(positionals, options, con);
                         break;
                     case "--decrypt":
                         exitCode = CliDecrypt(positionals, options, con);
@@ -158,7 +159,8 @@ namespace TDPdf
             "  --merge <out.pdf> <in1> <in2> ...        merge PDFs (and images) into one PDF",
             "  --extract-pages <in.pdf> <pages> <out.pdf>",
             "                                           pull pages into a new PDF (pages like 1-3,5,9-12)",
-            "  --split <in.pdf> <outDir>                write one PDF per page",
+            "  --split <in.pdf> <outDir> [--overwrite]  write one PDF per page (existing files are kept",
+            "                                           unless --overwrite is given)",
             "  --decrypt <in.pdf> <out.pdf> [--password <p>]",
             "                                           remove encryption (lossless when possible)",
             "  --to-image <in.pdf> <outDir> [--dpi <n>] [--format png|jpg] [--pages <range>] [--transparent]",
@@ -181,6 +183,9 @@ namespace TDPdf
             "  --batch-resave <in> <out> [--log <f.csv>] [--quiet]",
             "                                           resave a file or tree through the standard",
             "                                           open/save pipeline (validation harness)",
+            "",
+            "No command writes over a file it reads: when the output is also an input, nothing is written",
+            "and the exit code is 2.",
             "",
             "Exit codes: 0 success, 1 operation failed, 2 bad usage.",
             "  --pdfua: 0 every file passed the machine checks, 3 a file failed or was only partly",
@@ -235,9 +240,8 @@ namespace TDPdf
             foreach (var f in inputs)
             {
                 if (!File.Exists(f)) { con.WriteLine($"Input not found: {f}"); return 2; }
-                if (string.Equals(f, outPath, StringComparison.OrdinalIgnoreCase))
-                { con.WriteLine("Output file cannot also be an input."); return 2; }
             }
+            if (OutputGuard.Refuse(con, inputs, [outPath])) return 2;
 
             using var outPdf = new PdfDocument();
             foreach (var f in inputs)
@@ -273,6 +277,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), spec = pos[1], outPath = Path.GetFullPath(pos[2]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
 
             using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             if (!PageRangeSpec.TryParseForCli(spec, importDoc.PageCount, out var indices, out string err)) { con.WriteLine(err); return 2; }
@@ -286,13 +291,13 @@ namespace TDPdf
         }
 
         // ============================================================
-        // --split <in.pdf> <outDir>
+        // --split <in.pdf> <outDir> [--overwrite]
         // ============================================================
-        private static int CliSplit(List<string> pos, TextWriter con)
+        private static int CliSplit(List<string> pos, Dictionary<string, string> options, TextWriter con)
         {
             if (pos.Count != 2)
             {
-                con.WriteLine("Usage: TDPdf.exe --split <in.pdf> <outputFolder>");
+                con.WriteLine("Usage: TDPdf.exe --split <in.pdf> <outputFolder> [--overwrite]");
                 return 2;
             }
             string inPath = Path.GetFullPath(pos[0]), outDir = Path.GetFullPath(pos[1]);
@@ -301,12 +306,14 @@ namespace TDPdf
 
             using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             string baseName = Path.GetFileNameWithoutExtension(inPath);
-            int digits = Math.Max(3, importDoc.PageCount.ToString().Length);
+            var targets = PageImageExporter.PlannedFilePaths(outDir, baseName, null, importDoc.PageCount, "pdf");
+            if (OutputGuard.Refuse(con, [inPath], targets)) return 2;
+            if (!options.ContainsKey("--overwrite") && OutputGuard.RefuseExisting(con, targets)) return 1;
             for (int i = 0; i < importDoc.PageCount; i++)
             {
                 using var single = PdfPageAssembly.Extract(importDoc, [i]);
                 PdfSaveNormalizer.Normalize(single);
-                single.Save(Path.Combine(outDir, $"{baseName}-page-{(i + 1).ToString().PadLeft(digits, '0')}.pdf"));
+                single.Save(targets[i]);
             }
             con.WriteLine($"Split {importDoc.PageCount} pages into {outDir}");
             return 0;
@@ -328,6 +335,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             CliEnsureParentDir(outPath);
 
             options.TryGetValue("--password", out string? password);
@@ -408,6 +416,8 @@ namespace TDPdf
             }
 
             string baseName = Path.GetFileNameWithoutExtension(inPath);
+            var targets = PageImageExporter.PlannedFilePaths(outDir, baseName, selected, PageImageExporter.GetPageCount(renderPath), fmt);
+            if (OutputGuard.Refuse(con, [inPath], targets)) return 2;
             int written = PageImageExporter.Export(renderPath, outDir, baseName, selected, dpi, fmt,
                                                    transparent, report: null, CancellationToken.None);
             con.WriteLine($"Rendered {written} pages at {dpi:0} dpi ({fmt}{(transparent ? ", transparent" : "")}) into {outDir}");
@@ -430,6 +440,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             if (File.Exists(outPath) && !options.ContainsKey("--overwrite"))
             { con.WriteLine($"{outPath} already exists. Use --overwrite to replace it."); return 1; }
 
@@ -485,6 +496,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             double dpi = CliParseDpi(options, PageImageExporter.DefaultDpi);
             // --transparent belongs to --to-image only: a flattened PDF is a print-ready
             // substitute for the original, so its page images are always opaque.
@@ -701,6 +713,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             options.TryGetValue("--lang", out var langRaw);
             string lang = string.IsNullOrWhiteSpace(langRaw) ? "eng" : langRaw!.Trim().ToLowerInvariant();
 
