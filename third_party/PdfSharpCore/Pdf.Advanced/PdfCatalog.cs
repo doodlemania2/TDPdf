@@ -147,6 +147,14 @@ namespace PdfSharpCore.Pdf.Advanced
                     ////// ReSharper disable once UnusedVariable because we need dummy to call the getter.
                     ////PdfPages dummy = Pages;
 
+                    // TDPdf patch: "/Outlines null", or a reference to nothing, is the same as no
+                    // entry. It used to come back as the outline and fail the cast below.
+                    PdfItem entry = Elements[Keys.Outlines];
+                    if (entry is PdfReference reference)
+                        entry = reference.Value;
+                    if (!(entry is PdfDictionary))
+                        Elements.Remove(Keys.Outlines);
+
                     // Now create the outline item tree.
                     _outline = (PdfOutline)Elements.GetValue(Keys.Outlines, VCF.CreateIndirect);
                 }

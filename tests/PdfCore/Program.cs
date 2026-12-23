@@ -198,6 +198,7 @@ FormMergeTests.Run(Check, tmp);
 PageFormsTests.Run(Check, tmp);
 SourceRepairTests.Run(Check, tmp);
 PageLabelTests.Run(Check, tmp);
+NullOutline.Run(Check);
 FlattenOrphanWidgets.Run(Check, tmp);
 HostileInput.Run(Check, tmp);
 NameGroups.Run(Check, tmp);
