@@ -736,11 +736,11 @@ namespace TDPdf
                         // is still loading, or asks for its password, must not replace the saved session.
                         _sessionPending = _sessionContributed.Count > 0;
                     }
-                    if (_launch.Path is { } launchPath && System.IO.File.Exists(launchPath))
+                    if (TDPdf.Services.OpenRequest.Resolve(_launch, System.IO.File.Exists) is { } request)
                     {
                         // An explicitly-requested file wins over the saved session, which is not offered and
                         // is left alone (_sessionPending), so it is there the next time TDPdf starts without one.
-                        await OpenRequestedPathAsync(launchPath);
+                        await OpenRequestedPathAsync(request.Path, request.Page);
                     }
                     else if (ownsSession)
                         await OfferSessionRestoreAsync();   // otherwise bring last session's tabs back, or offer to

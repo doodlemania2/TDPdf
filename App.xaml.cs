@@ -268,7 +268,8 @@ namespace TDPdf
         {
             // --new-window and --read-only (split view) both mean "a window of its own": folding them into
             // the running window would drop the read-only flag, or undo the drag that asked for a new window.
-            bool isTearOffLaunch = WindowLaunch.Parse(e.Args).SeparateWindow;
+            var launch = WindowLaunch.Parse(e.Args);
+            bool isTearOffLaunch = launch.SeparateWindow;
             if (!isTearOffLaunch && SafeSetting(() => TDPdf.Properties.Settings.Default.SingleInstanceTabs, true))
             {
                 try
@@ -276,10 +277,7 @@ namespace TDPdf
                     _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
                     if (!createdNew)
                     {
-                        string payload = (e.Args.Length > 0 && File.Exists(e.Args[0]))
-                            ? e.Args[0]
-                            : string.Empty;
-                        if (TrySendToRunningInstance(payload))
+                        if (TrySendToRunningInstance(OpenRequest.ToMessage(OpenRequest.Resolve(launch, File.Exists))))
                         {
                             Shutdown(0);
                             return true;
@@ -635,9 +633,9 @@ namespace TDPdf
             "TDPdf.SingleInstance.Pipe." + InstanceIdentity.Suffix;
         private Mutex? _singleInstanceMutex;
 
-        // Sends a file path (or empty string = "just focus") to the running
+        // Sends a file and page (OpenRequest.ToMessage; an empty line = "just focus") to the running
         // instance over a named pipe. Returns false if no instance answered.
-        private static bool TrySendToRunningInstance(string payload)
+        private static bool TrySendToRunningInstance(string message)
         {
             try
             {
@@ -651,7 +649,7 @@ namespace TDPdf
                 client.Connect(3000);
                 if (!PipeOwnedByCurrentUser(client)) return false;
                 using var writer = new StreamWriter(client) { AutoFlush = true };
-                writer.WriteLine(payload);
+                writer.Write(message);
                 return true;
             }
             catch
@@ -736,11 +734,11 @@ namespace TDPdf
                     using var server = CreateServerPipe();
                     server.WaitForConnection();
                     using var reader = new StreamReader(server);
-                    string? line = reader.ReadLine();
+                    var (path, page) = OpenRequest.ReadMessage(reader);
                     Dispatcher.Invoke(() =>
                     {
                         if (Current?.MainWindow is MainWindow mw)
-                            mw.OpenPathFromAnotherInstance(line);
+                            mw.OpenPathFromAnotherInstance(path, page);
                     });
                 }
                 catch

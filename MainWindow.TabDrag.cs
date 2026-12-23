@@ -336,11 +336,11 @@ namespace TDPdf
         /// per file, often while the first is still loading, and starting an open cancels the one in
         /// progress, so they go one at a time and only after the startup file has finished.
         /// </summary>
-        private readonly Queue<string?> _pendingExternalPaths = new();
+        private readonly Queue<(string? Path, int? Page)> _pendingExternalPaths = new();
         private bool _startupOpenDone;
         private bool _openingForwarded;
 
-        public void OpenPathFromAnotherInstance(string? path)
+        public void OpenPathFromAnotherInstance(string? path, int? page = null)
         {
             // Upstream v1.7.4 (#202): the second launch forwards off the named-pipe thread and
             // marshals here, but WPF sets Application.Current.MainWindow from the Window
@@ -349,7 +349,7 @@ namespace TDPdf
             // it rather than dereferencing null and losing the file the user double-clicked.
             if (!_uiReady)
             {
-                _pendingExternalPaths.Enqueue(path);
+                _pendingExternalPaths.Enqueue((path, page));
                 return;
             }
 
@@ -357,7 +357,7 @@ namespace TDPdf
             {
                 // A read-only view is never where a document someone just double-clicked should land.
                 // Give it its own editable window instead.
-                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) StartSeparateWindow(path, readOnly: false, bounds: null);
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) StartSeparateWindow(path, readOnly: false, bounds: null, page);
                 return;
             }
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -367,7 +367,7 @@ namespace TDPdf
             Focus();
             if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
             {
-                _pendingExternalPaths.Enqueue(path);
+                _pendingExternalPaths.Enqueue((path, page));
                 _ = OpenPendingPathsAsync();
             }
         }
@@ -378,9 +378,9 @@ namespace TDPdf
             _openingForwarded = true;
             try
             {
-                while (_pendingExternalPaths.TryDequeue(out var path))
-                    if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
-                        await OpenForwardedPathAsync(path);
+                while (_pendingExternalPaths.TryDequeue(out var next))
+                    if (!string.IsNullOrWhiteSpace(next.Path) && System.IO.File.Exists(next.Path))
+                        await OpenForwardedPathAsync(next.Path, next.Page);
             }
             finally { _openingForwarded = false; }
         }
@@ -390,11 +390,11 @@ namespace TDPdf
         /// otherwise vanish with the discarded task and the user's double-click would do nothing
         /// with no word why; it is caught, recorded and shown instead.
         /// </summary>
-        private async Task OpenForwardedPathAsync(string path)
+        private async Task OpenForwardedPathAsync(string path, int? page)
         {
             try
             {
-                await OpenRequestedPathAsync(path);
+                await OpenRequestedPathAsync(path, page);
             }
             catch (Exception ex)
             {
@@ -412,7 +412,7 @@ namespace TDPdf
             if (_pendingExternalPaths.Count == 0) return;
             if (ReadOnlyGate.ProcessIsReadOnly)
             {
-                while (_pendingExternalPaths.TryDequeue(out var path)) OpenPathFromAnotherInstance(path);
+                while (_pendingExternalPaths.TryDequeue(out var next)) OpenPathFromAnotherInstance(next.Path, next.Page);
                 return;
             }
             OpenPathFromAnotherInstance(null);   // brings the window forward

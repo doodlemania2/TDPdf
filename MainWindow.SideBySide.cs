@@ -71,13 +71,13 @@ namespace TDPdf
         }
 
         /// <summary>Starts another TDPdf window on <paramref name="path"/>; returns its process id or null.</summary>
-        private int? StartSeparateWindow(string path, bool readOnly, Box? bounds)
+        private int? StartSeparateWindow(string path, bool readOnly, Box? bounds, int? page = null)
         {
             try
             {
                 // ProcessPath, not Assembly.Location: that is empty for a single-file exe.
                 var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-                foreach (var a in WindowLaunch.BuildArgs(path, readOnly, bounds)) psi.ArgumentList.Add(a);
+                foreach (var a in WindowLaunch.BuildArgs(path, readOnly, bounds, page)) psi.ArgumentList.Add(a);
                 using var p = Process.Start(psi);
                 return p?.Id;
             }

@@ -94,6 +94,8 @@ internal static class SplitViewTests
         var plain = WindowLaunch.Parse(WindowLaunch.BuildArgs("z.pdf", false, null));
         Check("launch: BuildArgs without read-only or bounds", plain.NewWindow && !plain.ReadOnly && plain.Bounds is null && plain.Path == "z.pdf", $"{plain}");
 
+        OpenAtPage(Check);
+
         // ── ReadOnlyGate ───────────────────────────────────────────────────────────────────────
         Check("gate: Select and Pan are allowed", ReadOnlyGate.IsToolAllowed("Select") && ReadOnlyGate.IsToolAllowed("Pan"), "");
         bool anyEditTool = new[] { "Text", "EditText", "EditImage", "Highlight", "Underline", "Strikethrough", "Draw", "Signature", "Image",
@@ -127,5 +129,51 @@ internal static class SplitViewTests
         Check("gate: Alt chords (Alt+Shift+V compare, Alt+Left history) are never blocked",
               !ReadOnlyGate.IsChordBlocked("V", false, true, true) && !ReadOnlyGate.IsChordBlocked("Left", false, false, true), "");
         Check("gate: reload waits for a save to settle", ReadOnlyGate.ReloadDebounceMs >= 250 && ReadOnlyGate.ReloadMaxRetries >= 5, "");
+    }
+
+    /// <summary>Opening at a page: the switch, the #page= ending, and the hand-off to a running window.</summary>
+    private static void OpenAtPage(Action<string, bool, string> Check)
+    {
+        static WindowLaunch P(params string[] args) => WindowLaunch.Parse(args);
+        Check("page: --page N before or after the file", P("--page", "7", "f.pdf") is { Page: 7, Path: "f.pdf" } && P("f.pdf", "--PAGE", "7") is { Page: 7, Path: "f.pdf" }, "");
+        Check("page: --page=N", P("f.pdf", "--page=12") is { Page: 12, Path: "f.pdf" }, "");
+        Check("page: a forgotten number does not swallow the file", P("--page", "f.pdf") is { Page: null, Path: "f.pdf" }, $"{P("--page", "f.pdf")}");
+        Check("page: a number that is no page is ignored, not opened as a file",
+              P("--page", "0", "f.pdf") is { Page: null, Path: "f.pdf" } && P("--page", "-3", "f.pdf") is { Page: null, Path: "f.pdf" }
+              && P("--page", "99999999999", "f.pdf") is { Page: null, Path: "f.pdf" }, "");
+        Check("page: --page at the end, and an ordinary launch", P("f.pdf", "--page") is { Page: null, Path: "f.pdf" } && P("f.pdf").Page is null, "");
+        Check("page: a separate window gets it too", P(WindowLaunch.BuildArgs("z.pdf", false, null, 5).ToArray()) is { Page: 5, Path: "z.pdf", NewWindow: true }, "");
+
+        string dir = Path.Combine(Path.GetTempPath(), "page-tests");
+        string plan = Path.Combine(dir, "plan.pdf"), odd = Path.Combine(dir, "odd.pdf#page=2"), sharp = Path.Combine(dir, "c#1.pdf");
+        var files = new HashSet<string> { plan, odd, Path.Combine(dir, "odd.pdf"), sharp };
+        OpenRequest? R(params string[] args) => OpenRequest.Resolve(WindowLaunch.Parse(args), files.Contains);
+        Check("page: file.pdf#page=N", R(plan + "#page=4") == new OpenRequest(plan, 4) && R(plan + "#PAGE=4") == new OpenRequest(plan, 4), "");
+        Check("page: with other fragment settings", R(plan + "#zoom=100&page=4&view=Fit") == new OpenRequest(plan, 4), "");
+        Check("page: a file whose own name ends that way opens as itself", R(odd) == new OpenRequest(odd, null), $"{R(odd)}");
+        Check("page: a # inside the name", R(sharp) == new OpenRequest(sharp, null) && R(sharp + "#page=3") == new OpenRequest(sharp, 3), "");
+        Check("page: a bad number still opens the file", R(plan + "#page=x") == new OpenRequest(plan, null) && R(plan + "#page=0") == new OpenRequest(plan, null), "");
+        Check("page: --page wins over the ending", R(plan + "#page=4", "--page", "9") == new OpenRequest(plan, 9), "");
+        Check("page: a missing file is no request", R(Path.Combine(dir, "gone.pdf#page=4")) is null && R(plan + "#chapter") is null && R() is null, "");
+        Check("page: a relative name is made absolute before it is handed over",
+              OpenRequest.Resolve(WindowLaunch.Parse(new[] { "x.pdf", "--page", "2" }), _ => true) == new OpenRequest(Path.GetFullPath("x.pdf"), 2), "");
+
+        Check("page: past the end shows the last page and says so",
+              OpenRequest.PageIndex(3, 10) == (2, false) && OpenRequest.PageIndex(10, 10) == (9, false) && OpenRequest.PageIndex(11, 10) == (9, true), "");
+
+        // The hand-off. A TDPdf up to 3.0.1.0 reads exactly one line and opens it as a path.
+        string message = OpenRequest.ToMessage(new OpenRequest(plan, 4));
+        Check("page: an older running window still gets the plain path", new StringReader(message).ReadLine() == plan, message);
+        Check("page: this version gets path and page", OpenRequest.ReadMessage(new StringReader(message)) == (plan, 4), "");
+        Check("page: a message from an older launch has no page", OpenRequest.ReadMessage(new StringReader(plan + "\r\n")) == (plan, null), "");
+        Check("page: no file is an empty line, which only brings the window forward",
+              OpenRequest.ToMessage(null) == "\r\n" && OpenRequest.ReadMessage(new StringReader(OpenRequest.ToMessage(null))) == ("", null), "");
+        Check("page: a connection lost after the path still opens the file", OpenRequest.ReadMessage(new BrokenAfterFirstLine(plan)) == (plan, null), "");
+    }
+
+    private sealed class BrokenAfterFirstLine(string first) : StringReader("")
+    {
+        private bool _read;
+        public override string? ReadLine() => _read ? throw new IOException("pipe is broken") : (_read = true) ? first : null;
     }
 }

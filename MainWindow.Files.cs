@@ -2784,14 +2784,66 @@ namespace TDPdf
         /// Opens a file handed to us from outside the window: the command line, an Explorer "Open with",
         /// or a second launch forwarded over the single-instance pipe. A PDF opens as it always has; a
         /// picture (jpg, png, bmp, gif, tif) goes through the same images-to-PDF import as a drop, into a
-        /// new unsaved tab.
+        /// new unsaved tab. With a <paramref name="page"/> the document then shows that page, and one that
+        /// is already open here is shown in its tab instead of being opened a second time.
         /// </summary>
-        private async Task OpenRequestedPathAsync(string path)
+        private async Task OpenRequestedPathAsync(string path, int? page = null)
         {
+            if (page is int wanted && await FindOpenTabAsync(path) is { } open)
+            {
+                ShowTabAtPage(open, wanted);
+                return;
+            }
+            var before = _ctx.Doc;
             if (IsImagePath(path))
                 await OpenImagesAsImportedTabAsync(new[] { path }, System.IO.Path.GetFileName(path));
             else
                 await OpenInTabAsync(path);
+            // A failed or cancelled open leaves the tab that was there, which must not move.
+            if (page is not int number || _ctx.Doc is null || ReferenceEquals(_ctx.Doc, before)) return;
+            var opened = _ctx;
+            // After the open's own view setup, as in ApplyTabViewStateAsync.
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            if (ReferenceEquals(_ctx, opened)) ShowTabAtPage(opened, number);
+        }
+
+        /// <summary>
+        /// The tab that has <paramref name="path"/> open, or null when there is none or another program has
+        /// rewritten the file since: a new page number belongs to the new file, which then opens in its own tab.
+        /// </summary>
+        private async Task<DocumentContext?> FindOpenTabAsync(string path)
+        {
+            if (_isFileOperationBusy) return null;
+            var tab = _tabs.FirstOrDefault(t => t.Doc is not null && FilePathPolicy.SamePath(t.OriginalPath, path));
+            if (tab is null) return null;
+            if (tab.OriginalFingerprint is { } recorded && FilePathPolicy.SamePath(recorded.Path, path))
+            {
+                var baseline = await recorded.Fingerprint;
+                if (await Task.Run(() => FileFingerprint.Compare(baseline, path)) == FileChangeState.Changed) return null;
+            }
+            return !_isFileOperationBusy && _tabs.Contains(tab) && tab.Doc is not null ? tab : null;
+        }
+
+        /// <summary>Brings a tab to the front on the given page (from 1).</summary>
+        private void ShowTabAtPage(DocumentContext tab, int page)
+        {
+            if (tab.Doc is null) return;
+            int count = tab.Doc.PageCount;
+            var (index, beyond) = OpenRequest.PageIndex(page, count);
+            if (!ReferenceEquals(_ctx, tab))
+            {
+                // Activated on the wanted page, without the scroll position it was left at.
+                tab.SelectedPageIndex = index;
+                ActivateContext(tab);
+                _resumeScroll = null;
+                RebuildTabStrip();
+            }
+            else if (index != PageList.SelectedIndex)
+            {
+                RecordNavJump();
+                PageList.SelectedIndex = index;
+            }
+            if (beyond) SetStatus($"There is no page {page}: this document has {count} page{(count == 1 ? "" : "s")}");
         }
 
         private async Task OpenDroppedAsync(string path)

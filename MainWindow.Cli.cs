@@ -153,6 +153,8 @@ namespace TDPdf
             "TDPdf " + CliVersionString() + " - command line usage",
             "",
             "  TDPdf.exe <file.pdf>                                        open in the app",
+            "  TDPdf.exe <file.pdf> --page <n>                             open in the app on page n",
+            "                                                              (<file.pdf>#page=<n> works too)",
             "  TDPdf.exe --version | -v                                    print version",
             "  TDPdf.exe --help | -h | /?                                  this text",
             "",

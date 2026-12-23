@@ -7,7 +7,12 @@ while the TDPdf window is open. Run `TDPdf.exe --help` to see this list on your 
 
 ```
 TDPdf.exe <file.pdf>
+TDPdf.exe <file.pdf> --page <n>
+TDPdf.exe "<file.pdf>#page=<n>"
 ```
+
+The last two open the document on page `<n>`, counted from 1. If TDPdf already has that document open, it
+goes to the page in the tab you have. A number past the end shows the last page.
 
 ## Commands
 
