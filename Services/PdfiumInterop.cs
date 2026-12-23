@@ -404,7 +404,13 @@ namespace TDPdf.Services
         /// PDFium is guaranteed initialised by then because the page preview already rendered via
         /// Docnet. Returns true on success.
         /// </summary>
-        internal static bool TryPdfiumRepair(string sourcePath, string destPath)
+        /// <param name="sourcePath">The file to read.</param>
+        /// <param name="destPath">Where the rewritten copy goes.</param>
+        /// <param name="refuseProtected">
+        /// Return false for an encrypted file, even one PDFium can open with no password. The copy never
+        /// has the source's protection, so this is for callers that must not remove any.
+        /// </param>
+        internal static bool TryPdfiumRepair(string sourcePath, string destPath, bool refuseProtected = false)
         {
             try
             {
@@ -414,12 +420,19 @@ namespace TDPdf.Services
                 if (doc == IntPtr.Zero) return false;
                 try
                 {
+                    if (refuseProtected)
+                        lock (PdfiumLock)
+                            if (FPDF_GetSecurityHandlerRevision(doc) != -1) return false;
                     return PdfiumSave(doc, destPath);
                 }
                 finally { FPDF_CloseDocument(doc); }
             }
             catch { return false; }
         }
+
+        /// <summary>The encryption revision of an open document, or -1 when it is not encrypted.</summary>
+        [DllImport("pdfium.dll", EntryPoint = "FPDF_GetSecurityHandlerRevision", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int FPDF_GetSecurityHandlerRevision(IntPtr document);
 
         private static bool PdfiumSave(IntPtr doc, string destPath)
         {

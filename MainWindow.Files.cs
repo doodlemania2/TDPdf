@@ -1071,29 +1071,38 @@ namespace TDPdf
             {
                 var doc = _doc!;
                 _mergeFormRenames = 0;
+                _mergeRepairs = 0;
                 foreach (var file in mergeFiles)
-                    AppendPdfFileToDoc(doc, file);
+                    AppendPdfFileToDoc(doc, file, repair: true);
                 // Merge only ever APPENDS, so every existing page keeps its number and its geometry:
                 // the unsaved annotations are still exactly right and need no remapping. The default
                 // clear used to throw them all away for pages the merge never touched.
                 SaveTempAndReload(keepAnnotations: true);
                 SetStatus($"Merged {mergeFiles.Length} file(s), {_doc?.PageCount} total pages"
-                    + (_mergeFormRenames > 0 ? $"; {_mergeFormRenames} form field name(s) already in use were renamed" : ""));
+                    + (_mergeFormRenames > 0 ? $"; {_mergeFormRenames} form field name(s) already in use were renamed" : "")
+                    + (_mergeRepairs > 0 ? $"; {_mergeRepairs} damaged file(s) were read from a repaired copy" : ""));
             });
         }
 
         /// <summary>Form fields the merge in progress renamed because their name was already taken.</summary>
         private int _mergeFormRenames;
 
+        /// <summary>Damaged files the merge in progress read from a repaired copy.</summary>
+        private int _mergeRepairs;
+
         /// <summary>
         /// Appends every page of <paramref name="file"/> to <paramref name="doc"/>, carrying its form
         /// fields and named-destination links across. Shared by File ▸ Merge and the #172 Pages-sidebar file drop, so
-        /// there is exactly one PDF-append path and both get the link rewriting. Throws on an unreadable /
+        /// there is exactly one PDF-append path and both get the link rewriting. With
+        /// <paramref name="repair"/> a damaged source is read from a repaired copy, as opening it would;
+        /// the sidebar drop leaves it off because it asks first. Throws on an unreadable /
         /// encrypted source; callers decide whether that aborts the batch or just skips the file.
         /// </summary>
-        private void AppendPdfFileToDoc(PdfDocument doc, string file)
+        private void AppendPdfFileToDoc(PdfDocument doc, string file, bool repair = false)
         {
-            _mergeFormRenames += PdfPageAssembly.AppendFile(doc, file).FieldsRenamed;
+            var added = PdfPageAssembly.AppendFile(doc, file, repair ? () => NewTempPath("fixed") : null);
+            _mergeFormRenames += added.FieldsRenamed;
+            if (added.Repaired) _mergeRepairs++;
         }
 
         private async void Split_Click(object sender, RoutedEventArgs e)
@@ -2949,7 +2958,7 @@ namespace TDPdf
             {
                 if (IsPdfPath(f))
                 {
-                    try { PdfPageAssembly.AppendFile(outPdf, f); } catch { skipped.Add(f); }
+                    try { PdfPageAssembly.AppendFile(outPdf, f, () => TDPdf.Services.TempFilePolicy.NewPath("fixed")); } catch { skipped.Add(f); }
                 }
                 else
                 {

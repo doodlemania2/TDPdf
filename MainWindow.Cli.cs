@@ -244,7 +244,7 @@ namespace TDPdf
             {
                 if (IsPdfPath(f))
                 {
-                    PdfPageAssembly.AppendFile(outPdf, f);
+                    if (PdfPageAssembly.AppendFile(outPdf, f, () => CliTempFile("clifix")).Repaired) CliSayRepaired(f, con);
                 }
                 else
                 {
@@ -272,7 +272,7 @@ namespace TDPdf
             string inPath = Path.GetFullPath(pos[0]), spec = pos[1], outPath = Path.GetFullPath(pos[2]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
 
-            using var importDoc = PdfReader.Open(inPath, PdfDocumentOpenMode.Import);
+            using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             if (!PageRangeSpec.TryParseForCli(spec, importDoc.PageCount, out var indices, out string err)) { con.WriteLine(err); return 2; }
 
             using var newDoc = PdfPageAssembly.Extract(importDoc, indices);
@@ -297,7 +297,7 @@ namespace TDPdf
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
             Directory.CreateDirectory(outDir);
 
-            using var importDoc = PdfReader.Open(inPath, PdfDocumentOpenMode.Import);
+            using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             string baseName = Path.GetFileNameWithoutExtension(inPath);
             int digits = Math.Max(3, importDoc.PageCount.ToString().Length);
             for (int i = 0; i < importDoc.PageCount; i++)
@@ -498,7 +498,7 @@ namespace TDPdf
             {
                 // Not already a temp: normalize into one so the raster source matches a GUI save.
                 string norm = CliTempFile("cliflat");
-                using (var doc = PdfReader.Open(inPath, PdfDocumentOpenMode.Modify))
+                using (var doc = CliOpen(inPath, PdfDocumentOpenMode.Modify, con, out _))
                 {
                     PdfSaveNormalizer.Normalize(doc);
                     for (int i = 0; i < doc.PageCount; i++)
@@ -697,6 +697,8 @@ namespace TDPdf
 
             options.TryGetValue("--password", out var password);
             string srcForOcr = CliPrepareRenderSource(inPath, password);
+            if (srcForOcr == inPath)
+                CliOpen(inPath, PdfDocumentOpenMode.Modify, con, out srcForOcr).Dispose();   // the text layer goes into this file
 
             CliEnsureParentDir(outPath);
             var (pages, words) = BuildSearchablePdf(srcForOcr, outPath,
@@ -772,6 +774,19 @@ namespace TDPdf
             throw new InvalidOperationException(
                 "File is encrypted and could not be unlocked - pass --password if it needs one.");
         }
+
+        // Opens a source the way the app does: a damaged file is read from a repaired copy, and the
+        // console says so. A protected one still fails with the reader's message.
+        private static PdfDocument CliOpen(string path, PdfDocumentOpenMode mode, TextWriter con, out string usedPath)
+        {
+            var doc = PdfSourceRepair.Open(path, mode, () => CliTempFile("clifix"), out string? repaired);
+            if (repaired is not null) CliSayRepaired(path, con);
+            usedPath = repaired ?? path;
+            return doc;
+        }
+
+        private static void CliSayRepaired(string path, TextWriter con) =>
+            con.WriteLine($"{path} is damaged. A repaired copy was used; the file itself was not changed.");
 
         // Import-rebuild fallback (mirrors the GUI's TryImportRepairToPath): copy pages
         // into a fresh document and save. Drops bookmarks/forms but recovers many files

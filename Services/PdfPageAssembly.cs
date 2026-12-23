@@ -11,19 +11,40 @@ namespace TDPdf.Services
     /// </summary>
     internal static class PdfPageAssembly
     {
-        internal sealed record Appended(int Pages, int FieldsRenamed);
+        internal sealed record Appended(int Pages, int FieldsRenamed, bool Repaired = false);
 
-        /// <summary>Appends every page of the PDF at <paramref name="path"/> to <paramref name="target"/>.</summary>
-        internal static Appended AppendFile(PdfDocument target, string path)
+        /// <summary>
+        /// Appends every page of the PDF at <paramref name="path"/> to <paramref name="target"/>. With
+        /// <paramref name="newWorkPath"/> a damaged file is appended from a repaired copy
+        /// (<see cref="PdfSourceRepair"/>); without it, it throws. A file that throws adds no pages.
+        /// </summary>
+        internal static Appended AppendFile(PdfDocument target, string path, Func<string>? newWorkPath = null)
+        {
+            if (newWorkPath is null) return AppendFileCore(target, path);
+            var result = PdfSourceRepair.Read(path, newWorkPath, p => AppendFileCore(target, p), out string? copy);
+            if (copy is null) return result;
+            TempFilePolicy.TryDelete(copy);
+            return result with { Repaired = true };
+        }
+
+        private static Appended AppendFileCore(PdfDocument target, string path)
         {
             // Open twice: Import mode for the pages, read-only for the names.
             using var read = PdfReader.Open(path, PdfDocumentOpenMode.ReadOnly);
             using var import = PdfReader.Open(path, PdfDocumentOpenMode.Import);
             var names = PdfNamedDestinations.BuildMap(read);
             int offset = target.PageCount;
-            var result = Append(target, import, Enumerable.Range(0, import.PageCount));
-            if (names.Count > 0) PdfNamedDestinations.RewriteLinks(target, offset, names);
-            return result;
+            try
+            {
+                var result = Append(target, import, Enumerable.Range(0, import.PageCount));
+                if (names.Count > 0) PdfNamedDestinations.RewriteLinks(target, offset, names);
+                return result;
+            }
+            catch
+            {
+                while (target.PageCount > offset) target.Pages.RemoveAt(target.PageCount - 1);
+                throw;
+            }
         }
 
         /// <summary>Appends the given pages of <paramref name="import"/> (opened in Import mode).</summary>
