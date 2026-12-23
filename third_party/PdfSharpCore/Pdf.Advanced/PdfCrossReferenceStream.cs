@@ -45,6 +45,9 @@ namespace PdfSharpCore.Pdf.Advanced
         {
         }
 
+        /// <summary>TDPdf patch: how far back this section is in the /Prev chain, 0 being the newest.</summary>
+        internal int XrefRevision;
+
         public readonly List<CrossReferenceStreamEntry> Entries = new List<CrossReferenceStreamEntry>();
 
         [DebuggerDisplay("{Type} {Field2} {Field3}")]

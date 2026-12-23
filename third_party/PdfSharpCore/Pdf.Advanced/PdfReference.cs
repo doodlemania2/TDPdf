@@ -159,6 +159,12 @@ namespace PdfSharpCore.Pdf.Advanced
         }
         long _position;
 
+        /// <summary>
+        /// TDPdf patch: which cross-reference section this entry came from while reading, 0 being the
+        /// newest. An object's newest entry is the only one that counts.
+        /// </summary>
+        internal int XrefRevision;
+
         //public bool InUse
         //{
         //  get {return inUse;}
