@@ -46,6 +46,9 @@ internal static class FileDialogTests
         Check("file dialogs: list is capped", many.Count == FileDialogPolicy.RecentFoldersKept && many[0] == f[9], $"{many.Count}");
         Check("file dialogs: null folder changes nothing", FileDialogPolicy.AddRecent(list, null).SequenceEqual(list), "");
         var round = FileDialogPolicy.ParseRecent(FileDialogPolicy.SerializeRecent(many));
+        Check("file dialogs: stored folders are not offered while recent files are not remembered",
+              FileDialogPolicy.OfferedRecent(FileDialogPolicy.SerializeRecent(many), dontRemember: true).Count == 0
+              && FileDialogPolicy.OfferedRecent(FileDialogPolicy.SerializeRecent(many), dontRemember: false).SequenceEqual(round), "");
         Check("file dialogs: setting value round-trips", round.SequenceEqual(many), "");
 
         var places = FileDialogPolicy.PlacesFor(f[5], many);

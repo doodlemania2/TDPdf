@@ -3126,9 +3126,11 @@ namespace TDPdf
             RefreshRecentFilesUi();
         }
 
+        /// <summary>Forgets the recent files and the folders they and other picked files were in.</summary>
         private void ClearRecentFiles()
         {
             TDPdf.Properties.Settings.Default.RecentFiles = "";
+            TDPdf.Properties.Settings.Default.RecentFolders = "";   // offered in every open and save dialog
             TDPdf.Properties.Settings.Default.Save();
             RefreshRecentFilesUi();
         }

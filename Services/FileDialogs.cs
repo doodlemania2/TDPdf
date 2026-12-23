@@ -120,7 +120,8 @@ namespace TDPdf.Services
             catch { /* no document */ }
 
             var candidates = FileDialogPolicy.PlacesFor(docFolder,
-                FileDialogPolicy.ParseRecent(TDPdf.Properties.Settings.Default.RecentFolders),
+                FileDialogPolicy.OfferedRecent(TDPdf.Properties.Settings.Default.RecentFolders,
+                    TDPdf.Properties.Settings.Default.DontRememberRecentFiles),
                 max: FileDialogPolicy.RecentFoldersKept + 1);
 
             var tasks = new List<(string Folder, Task<bool> Probe)>();

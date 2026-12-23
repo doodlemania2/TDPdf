@@ -717,6 +717,10 @@ namespace TDPdf
                 try
                 {
                     RefreshRecentFilesUi();
+                    // Up to 3.0.1.0 "Don't remember recently opened files" left the folders behind.
+                    if (TDPdf.Properties.Settings.Default.DontRememberRecentFiles
+                        && !string.IsNullOrEmpty(TDPdf.Properties.Settings.Default.RecentFolders))
+                        ClearRecentFiles();
 
                     // Nothing is open yet, so start on the collapsed rail (instant — no glide before the
                     // first paint). A file from the command line or the restored session expands it below,
