@@ -380,8 +380,8 @@ namespace TDPdf.Diagnostics
         }
 
         /// <summary>
-        /// Bounded flush of the span pipeline before shutdown. Metrics go out when
-        /// <see cref="Shutdown"/> disposes their provider.
+        /// Bounded flush of the span and metric pipelines before shutdown. A crash calls only this,
+        /// so without it a run that dies in its first minute would lose its counts.
         /// </summary>
         /// <remarks>
         /// Spans can be force-flushed directly. Log records cannot: this build drives them through
@@ -395,6 +395,7 @@ namespace TDPdf.Diagnostics
         {
             if (!IsEnabled) return;
             try { s_tracerProvider?.ForceFlush(timeoutMs); } catch { /* swallow */ }
+            try { s_meterProvider?.ForceFlush(timeoutMs); } catch { /* swallow */ }
         }
 
         /// <summary>

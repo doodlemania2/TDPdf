@@ -393,8 +393,9 @@ namespace TDPdf.Diagnostics
                     OtlpTelemetry.TrackCrash(record.ExceptionType, record.Message,
                         record.StackTrace, record.Source, record.Recoverable, record.GroupingKey,
                         replayed: true, crashTimeUtc: record.TimestampUtc.ToString("o"));
-                    // Failures the app carried on from are not crashes.
-                    if (!record.Recoverable) OtlpTelemetry.CountCrash();
+                    // Failures the app carried on from are not crashes, and neither is an install or
+                    // uninstall that reported its error and exited.
+                    if (!record.Recoverable && record.Source is not ("Install" or "Uninstall")) OtlpTelemetry.CountCrash();
                 }
                 catch { /* swallow */ }
             });

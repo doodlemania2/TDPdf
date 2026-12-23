@@ -179,7 +179,10 @@ namespace TDPdf
                 if (pageIdx == PageList.SelectedIndex || pageIdx >= PageList.Items.Count)
                     RenderAllAnnotations(pageIdx);
                 else
+                {
                     PageList.SelectedIndex = pageIdx;
+                    QueueThumbOverlayRefresh(pageIdx);   // continuous view does not redraw on a page change
+                }
                 MarkDirty();
                 SetStatus(label == "undo" ? "Undid annotation change" : "Redid annotation change");
             }
