@@ -20,13 +20,18 @@ namespace TDPdf.Services
             ScrubEmptyOutlines(doc);         // #103: never write a dangling /Outlines reference
             ScrubDegeneratePageBoxes(doc);   // never write a zero-size /CropBox or /MediaBox (Adobe out-of-range)
             ScrubDeadSignatures(doc);        // a rewrite voids signatures; never ship a dead one (PDF/A 6.4.3)
-            ScrubNullContents(doc);          // a blank page has no /Contents, never a null one
         }
 
         /// <summary>
         /// Removes /Contents entries that point at nothing, from page <paramref name="firstPage"/> on. They
         /// mean a blank page, but text extraction refuses the page over them, and with it the document.
         /// </summary>
+        /// <remarks>
+        /// For a document being put together, not for <see cref="Normalize"/>: every save runs that before
+        /// it draws the marks, and a page whose content was read keeps the list it was given. Taking an
+        /// empty list off such a page sent the marks into a list the file no longer had. A list the page
+        /// holds (<see cref="PdfSharpCore.Pdf.Advanced.PdfContents"/>) is therefore never touched here either.
+        /// </remarks>
         internal static void ScrubNullContents(PdfDocument doc, int firstPage = 0)
         {
             for (int i = firstPage; i < doc.PageCount; i++)
@@ -34,6 +39,7 @@ namespace TDPdf.Services
                 var page = doc.Pages[i];
                 if (page.Elements["/Contents"] is not { } contents) continue;
                 var value = PdfItems.Deref(contents);
+                if (value is PdfSharpCore.Pdf.Advanced.PdfContents) continue;
                 if (value is PdfArray parts)
                     for (int k = parts.Elements.Count - 1; k >= 0; k--)
                         if (PdfItems.DerefDict(parts.Elements[k]) is null) parts.Elements.RemoveAt(k);

@@ -115,6 +115,148 @@ internal static class RepairLossTests
 
     private static Exception? Error(Action a) { try { a(); return null; } catch (Exception ex) { return ex; } }
 
+    /// <summary>
+    /// Files built to make the comparison run for ever. The limits are loose: these took 28 s and more
+    /// before, and well under a second now.
+    /// </summary>
+    private static void HostileFiles(Action<string, bool, string> Check, string tmp, Func<string> work, byte[] sound)
+    {
+        const double Limit = 5;
+        string Timed(Func<string> run, out bool quick)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            string res;
+            try { res = run(); } catch (Exception ex) { res = $"threw {ex.GetType().Name}: {ex.Message}"; }
+            quick = sw.Elapsed.TotalSeconds < Limit;
+            return $"{res} ({sw.ElapsedMilliseconds} ms)";
+        }
+        // The junk goes in front of a sound file, which also makes its cross-reference table wrong.
+        byte[] With(string line, int count)
+        {
+            string junk = "%PDF-1.4\n" + string.Concat(Enumerable.Repeat(line, count));
+            return [.. Encoding.ASCII.GetBytes(junk), .. sound];
+        }
+
+        string unclosed = Path.Combine(tmp, "loss-hostile.pdf");
+        File.WriteAllBytes(unclosed, With("1 0 obj [\n", 80_000));
+        string got = Timed(() =>
+        {
+            using var target = new PdfDocument();
+            return $"{PdfPageAssembly.AppendFile(target, unclosed, work).Pages} pages";
+        }, out bool quick);
+        Check("80,000 unclosed copies of one object: read in good time", quick && got.StartsWith("6 pages"), got);
+
+        // A string swallows the next header, so each copy does run to the end of the file.
+        got = Timed(() => PdfRepairLoss.Find(With("1 0 obj (\n", 80_000), sound) ?? "accepted", out quick);
+        Check("80,000 unclosed strings: given up in good time, and refused", quick && got.Contains("could not be checked"), got);
+        got = Timed(() => PdfRepairLoss.Find(With("10 0 obj << /Length 9 >> stream\n", 80_000), sound) ?? "accepted", out quick);
+        Check("80,000 streams without an end: checked in good time", quick, got);
+
+        // Thousands of pages that share a long chain of objects, with one page's content lost.
+        const int pages = 3000, chain = 20_000, res = 3 + pages, first = res + 1, gone = first + chain;
+        var sb = new StringBuilder("%PDF-1.4\n");
+        var at = new int[gone + 1];
+        void Obj(int n, string body) { at[n] = sb.Length; sb.Append($"{n} 0 obj\n{body}\nendobj\n"); }
+        Obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        Obj(2, $"<< /Type /Pages /Kids [{string.Join(" ", Enumerable.Range(3, pages).Select(i => $"{i} 0 R"))}] /Count {pages} >>");
+        for (int i = 0; i < pages; i++)
+            Obj(3 + i, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources {res} 0 R{(i == 6 ? $" /Contents {gone} 0 R" : "")} >>");
+        Obj(res, $"<< /Font << /F1 {first} 0 R >> >>");
+        for (int j = 0; j < chain; j++) Obj(first + j, j + 1 < chain ? $"<< /A {first + j + 1} 0 R >>" : "<< >>");
+        int xref = sb.Length;
+        sb.Append($"xref\n0 {gone}\n0000000000 65535 f \n");
+        for (int n = 1; n < gone; n++) sb.Append($"{at[n]:0000000000} 00000 n \n");
+        sb.Append($"trailer\n<< /Size {gone} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        byte[] copy = Encoding.ASCII.GetBytes(sb.ToString());
+        byte[] Had(int n) => [.. copy, .. Encoding.ASCII.GetBytes($"{n} 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n")];
+        got = Timed(() => PdfRepairLoss.Find(Had(gone), copy) ?? "accepted", out quick);
+        Check("3,000 pages sharing 20,000 objects: the one page is named, in good time", quick && got.StartsWith("page content on page 7 ("), got);
+        // The end of the shared chain is what is lost: every page is affected.
+        byte[] noEnd = Encoding.ASCII.GetBytes(sb.ToString().Replace($"{at[gone - 1]:0000000000} 00000 n", "0000000000 00001 f"));
+        got = Timed(() => PdfRepairLoss.Find(copy, noEnd) ?? "accepted", out quick);
+        Check("and a lost object they all share names them all", quick && got.StartsWith("a font on pages 1-3000"), got);
+
+        // The sidebar drop asks from inside a catch block, where nothing may escape.
+        got = Timed(() => PdfRepairLoss.Find(Path.Combine(tmp, "not-there.pdf"), unclosed) ?? "accepted", out _);
+        Check("a file that cannot be read back is refused, not thrown over", got.StartsWith("could not be checked"), got);
+        string says = new PdfContentLostException("could not be checked").Message;
+        Check("and the message says it could not be checked", says.Contains("could not be checked") && !says.Contains("parts of it are gone"), says);
+    }
+
+    /// <summary>
+    /// A save tidies the document and then draws the marks. A blank page whose content was read before
+    /// holds on to an empty list, and the marks must end up in the list the file keeps.
+    /// </summary>
+    private static void MarksOnBlankPages(Action<string, bool, string> Check, string tmp)
+    {
+        string blank = Path.Combine(tmp, "loss-blank.pdf"), saved = Path.Combine(tmp, "loss-marked.pdf");
+        using (var d = new PdfDocument()) { d.AddPage(); d.AddPage(); d.Save(blank); }
+
+        void Mark(PdfDocument d)
+        {
+            using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(d.Pages[0]);
+            g.DrawRectangle(PdfSharpCore.Drawing.XBrushes.Black, 10, 10, 50, 50);
+        }
+        // The rectangles page 1 of a saved file really fills.
+        int Drawn(string path)
+        {
+            using var d = PdfReader.Open(path, PdfDocumentOpenMode.Import);
+            var c = PdfItems.Deref(d.Pages[0].Elements["/Contents"]);
+            var parts = c is PdfArray a ? a.Elements.Select(PdfItems.DerefDict) : [c as PdfDictionary];
+            string text = string.Concat(parts.Select(p => p?.Stream is { } s ? Encoding.Latin1.GetString(s.UnfilteredValue) : ""));
+            return System.Text.RegularExpressions.Regex.Matches(text, @"\bre\b").Count;
+        }
+        void Save(PdfDocument d, bool mark)
+        {
+            PdfSaveNormalizer.Normalize(d);
+            if (mark) Mark(d);
+            d.Save(saved);
+        }
+
+        using (var d = PdfReader.Open(blank, PdfDocumentOpenMode.Modify))
+        {
+            WatermarkWriter.Remove(d);
+            Save(d, mark: true);
+            Check("Remove Watermark, then a mark on a blank page: it is saved", Drawn(saved) == 1, $"{Drawn(saved)}");
+        }
+        using (var d = PdfReader.Open(blank, PdfDocumentOpenMode.Modify))
+        {
+            _ = d.Pages[0].Contents.Elements.Count;
+            Save(d, mark: false);
+            Save(d, mark: true);
+            Check("content read, saved, then marked and saved again: it is saved", Drawn(saved) == 1, $"{Drawn(saved)}");
+            Save(d, mark: true);
+            Check("and a second mark after that joins it", Drawn(saved) == 2, $"{Drawn(saved)}");
+        }
+        using (var d = PdfReader.Open(blank, PdfDocumentOpenMode.Modify))
+        {
+            Save(d, mark: true);
+            Save(d, mark: false);
+            Check("a mark survives a later save without changes", Drawn(saved) == 1, $"{Drawn(saved)}");
+        }
+        // The tidying of assembled files, on a page that already holds its content.
+        using (var d = PdfReader.Open(blank, PdfDocumentOpenMode.Modify))
+        {
+            WatermarkWriter.Remove(d);
+            PdfSaveNormalizer.ScrubNullContents(d);
+            Mark(d);
+            d.Save(saved);
+            Check("tidying never takes away the list a page holds", Drawn(saved) == 1, $"{Drawn(saved)}");
+        }
+        // Merged into the open document, then marked: nothing but null entries, and a plain null.
+        foreach (string contents in new[] { "[null null]", "[]", "null" })
+        {
+            string src = Path.Combine(tmp, "loss-nulls.pdf");
+            File.WriteAllBytes(src, new Fixture($"/Contents {contents}").Bytes);
+            using var d = new PdfDocument();
+            using (var import = PdfReader.Open(src, PdfDocumentOpenMode.Import)) PdfPageAssembly.Append(d, import, [5, 0]);
+            WatermarkWriter.Remove(d);
+            Save(d, mark: true);
+            Check($"a merged page with content {contents} keeps a mark made on it", Drawn(saved) == 1, $"{Drawn(saved)}");
+            Check($"and the file can be searched ({contents})", TextOf(saved) == "|PAGE1", TextOf(saved));
+        }
+    }
+
     public static void Run(Action<string, bool, string> Check, string tmp)
     {
         Console.WriteLine("\nA repair that loses something is refused");
@@ -225,6 +367,9 @@ internal static class RepairLossTests
         Check("a modern file with harmless damage is accepted", fine is null && TextOf(outp) == "HELLO", fine?.Message ?? TextOf(outp));
         Refused("a modern file's object stream", With(damage[6]), "a font on page 1");
         Refused("a modern file's page content", With(damage[4]), "page content on page 1");
+
+        HostileFiles(Check, tmp, Work, f.Bytes);
+        MarksOnBlankPages(Check, tmp);
 
         // What the combined drop says.
         var report = new CombineReport();

@@ -6,7 +6,9 @@ namespace TDPdf.Services
 {
     /// <summary>A damaged file could be opened, but not all of what it held is still there.</summary>
     internal sealed class PdfContentLostException(string lost, Exception? inner = null)
-        : Exception($"The file is damaged and parts of it are gone ({lost}). It was not used.", inner);
+        : Exception(lost == PdfRepairLoss.Unverifiable
+            ? "The file is damaged, and whether anything in it is gone could not be checked. It was not used."
+            : $"The file is damaged and parts of it are gone ({lost}). It was not used.", inner);
 
     /// <summary>
     /// Finds what a damaged PDF lost on the way into its repaired copy. PDFium repairs by leaving out what
@@ -29,13 +31,27 @@ namespace TDPdf.Services
     /// </remarks>
     internal static class PdfRepairLoss
     {
-        private const int MaxPageNodes = 20_000;
+        /// <summary>The answer when the comparison itself could not be made. It counts as a loss.</summary>
+        internal const string Unverifiable = "could not be checked";
 
-        /// <summary>What <paramref name="repairedPath"/> lacks, in words, or null when it lacks nothing.</summary>
-        internal static string? Find(string damagedPath, string repairedPath) =>
-            Find(File.ReadAllBytes(damagedPath), File.ReadAllBytes(repairedPath));
+        /// <summary>
+        /// What <paramref name="repairedPath"/> lacks, in words, or null when it lacks nothing. Does not
+        /// throw: a file that cannot be read, or takes too much work, is <see cref="Unverifiable"/>.
+        /// </summary>
+        internal static string? Find(string damagedPath, string repairedPath)
+        {
+            try { return Compare(File.ReadAllBytes(damagedPath), File.ReadAllBytes(repairedPath)); }
+            catch (Exception) { return Unverifiable; }
+        }
 
+        /// <inheritdoc cref="Find(string, string)"/>
         internal static string? Find(byte[] damaged, byte[] repaired)
+        {
+            try { return Compare(damaged, repaired); }
+            catch (Exception) { return Unverifiable; }
+        }
+
+        private static string? Compare(byte[] damaged, byte[] repaired)
         {
             var source = new PdfRawObjects(damaged);
             var copy = new PdfRawObjects(repaired);
@@ -69,37 +85,71 @@ namespace TDPdf.Services
                 if (pages[i].Page is null) Note("the whole page", i + 1);
             if (lost.Count == 0 && where.Count == 0 && declared <= pages.Count) return null;
 
-            var explained = new HashSet<int>();
+            // Which objects lead to a lost one, worked out once for the whole file: pages share fonts and
+            // pictures, and following those anew for each page took pages times objects.
+            var leads = LeadingTo(copy, seen, lost);
+            var fromPages = new List<int>();   // where the pages' own references go
+            var known = new Dictionary<Node, List<string>>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < pages.Count; i++)
-                if (pages[i].Page is { } page)
-                {
-                    if (lost.Contains(pages[i].Number)) { Note("page data", i + 1); explained.Add(pages[i].Number); }
-                    foreach (var (key, value) in page.Entries.Concat(pages[i].Above.SelectMany(a => a.Entries).Where(e => e.Key == "/Resources")))
-                    {
-                        if (key == "/Parent") continue;
-                        // Resources by kind, so the message can say what is missing.
-                        var parts = key == "/Resources" && Resolve(copy, value) is { Kind: Kind.Dict } r
-                            ? r.Entries.Select(e => (What: e.Key switch { "/Font" => "a font", "/XObject" => "a picture or drawing", _ => "a resource" }, e.Value)).Append((What: "a resource", Value: Shallow(value)))
-                            : [(What: key switch { "/Contents" => "page content", "/Annots" => "annotations or form fields", "/Resources" => "a resource", _ => "page data" }, Value: value)];
-                        foreach (var (what, part) in parts)
-                            foreach (int number in LostUnder(copy, part, lost))
-                            {
-                                Note(what, i + 1);
-                                explained.Add(number);
-                            }
-                    }
-                }
+            {
+                if (pages[i].Page is not { } page) continue;
+                foreach (string what in LostBy(page, pages[i].Number)) Note(what, i + 1);
+                foreach (var above in pages[i].Above)
+                    foreach (string what in LostBy(above, -1, inherited: true)) Note(what, i + 1);
+            }
 
             var said = where.Select(w => $"{w.Key} on {Pages(w.Value)}").ToList();
             if (declared > pages.Count) said.Add($"{declared - pages.Count} page(s)");
-            if (lost.Any(n => !explained.Contains(n)) && (said.Count == 0 || lost.Count > explained.Count))
+            var rest = lost.Except(Within(copy, fromPages)).Except(pages.Select(p => p.Number)).ToHashSet();
+            if (rest.Count > 0)
             {
+                leads = LeadingTo(copy, seen, rest);
                 foreach (var (key, value) in catalog.Entries)
-                    if (key != "/Pages" && LostUnder(copy, value, lost).Any(n => !explained.Contains(n)))
+                    if (key != "/Pages" && Refs(value).Any(leads.Contains))
                         said.Add(key switch { "/AcroForm" => "form fields", "/Outlines" => "bookmarks", _ => "document data" });
                 if (said.Count == 0) said.Add("document data");
             }
             return string.Join("; ", said.Distinct());
+
+            // The kinds of thing lost through one page, or through what a page tree node hands down.
+            List<string> LostBy(Node node, int number, bool inherited = false)
+            {
+                if (known.TryGetValue(node, out var kinds)) return kinds;
+                known[node] = kinds = [];
+                if (lost.Contains(number)) kinds.Add("page data");
+                void Look(string what, Node value)
+                {
+                    bool gone = false;
+                    foreach (int to in Refs(value)) { fromPages.Add(to); gone |= leads.Contains(to); }
+                    if (gone && !kinds.Contains(what)) kinds.Add(what);
+                }
+                foreach (var (key, value) in node.Entries)
+                {
+                    if (key == "/Parent" || inherited && key != "/Resources") continue;
+                    if (key != "/Resources")
+                        Look(key switch { "/Contents" => "page content", "/Annots" => "annotations or form fields", _ => "page data" }, value);
+                    else
+                    {
+                        // Resources by kind, so the message can say what is missing.
+                        if (value.Kind == Kind.Ref)
+                        {
+                            fromPages.Add((int)value.Value);
+                            if (lost.Contains((int)value.Value)) kinds.Add("a resource");
+                        }
+                        if (Resolve(copy, value) is not { Kind: Kind.Dict } resources) continue;
+                        if (!known.TryGetValue(resources, out var shared))
+                        {
+                            var own = kinds;
+                            known[resources] = kinds = shared = [];
+                            foreach (var (kind, item) in resources.Entries)
+                                Look(kind switch { "/Font" => "a font", "/XObject" => "a picture or drawing", _ => "a resource" }, item);
+                            kinds = own;
+                        }
+                        foreach (string what in shared) if (!kinds.Contains(what)) kinds.Add(what);
+                    }
+                }
+                return kinds;
+            }
         }
 
         private static bool IsLost(PdfRawObjects source, PdfRawObjects copy, int number)
@@ -109,15 +159,16 @@ namespace TDPdf.Services
             if (got is null || got.Root.Kind == Kind.Null)
                 return !source.NeverHad(number) && !versions.Any(v => !v.Damaged && v.Root.Kind == Kind.Null);
             // No version in plain sight: it came out of an object stream.
-            return versions.Count > 0 && !versions.Any(v => Covers(source, v, copy, got));
+            if (versions.Count == 0) return false;
+            var has = Tally(got, null);
+            return !versions.Any(v => Covers(source, v, copy, got, has));
         }
 
         /// <summary>True when the copy has everything this version of the object spells out.</summary>
-        private static bool Covers(PdfRawObjects source, PdfRawObjects.Obj was, PdfRawObjects copy, PdfRawObjects.Obj now)
+        private static bool Covers(PdfRawObjects source, PdfRawObjects.Obj was, PdfRawObjects copy, PdfRawObjects.Obj now, Dictionary<string, int> has)
         {
             if (was.Damaged) return false;
-            Dictionary<string, int> had = Tally(was, source), has = Tally(now, null);
-            foreach (var (what, count) in had)
+            foreach (var (what, count) in Tally(was, source))
                 if (has.GetValueOrDefault(what) < count) return false;
             if (was.StreamStart < 0) return true;
             return now.StreamStart >= 0 && source.TryStreamLength(was, out int before)
@@ -161,43 +212,75 @@ namespace TDPdf.Services
         private static long WalkPages(PdfRawObjects copy, Node? top, List<(Node?, int, List<Node>)> pages)
         {
             var seen = new HashSet<long>();
+            var leaves = new Dictionary<long, Node>();   // a page can be listed many times
             Walk(top, []);
             return top is null ? 0 : Resolve(copy, top)?["/Count"] is { Kind: Kind.Number } count ? count.Value : 0;
 
             void Walk(Node? at, List<Node> above)
             {
+                if (at is { Kind: Kind.Ref } && !seen.Add(at.Value))
+                {
+                    if (leaves.TryGetValue(at.Value, out var again)) pages.Add((again, (int)at.Value, above));
+                    else if (copy.Listed((int)at.Value) is null) pages.Add((null, -1, above));
+                    return;   // else a loop
+                }
                 var node = Resolve(copy, at);
-                if (at is { Kind: Kind.Ref } && !seen.Add(at.Value) && node?["/Kids"] is not null) return;   // a loop
                 if (node is not { Kind: Kind.Dict }) { pages.Add((null, -1, above)); return; }
                 if (Resolve(copy, node["/Kids"]) is not { Kind: Kind.Array } kids || above.Count > PdfItems.MaxAncestorDepth)
                 {
-                    if (node["/Type"]?.Text != "/Pages") pages.Add((node, at is { Kind: Kind.Ref } ? (int)at.Value : -1, above));
+                    if (node["/Type"]?.Text == "/Pages") return;
+                    if (at is { Kind: Kind.Ref }) leaves[at.Value] = node;
+                    pages.Add((node, at is { Kind: Kind.Ref } ? (int)at.Value : -1, above));
                     return;
                 }
-                foreach (var kid in kids.Items) Walk(kid, [.. above, node]);
+                List<Node> under = [.. above, node];
+                foreach (var kid in kids.Items) Walk(kid, under);
             }
         }
 
-        /// <summary>The lost objects under a node, without leaving the page it belongs to.</summary>
-        private static List<int> LostUnder(PdfRawObjects copy, Node start, HashSet<int> lost)
+        private static bool IsPageNode(Node? node) => node?["/Type"]?.Text is "/Page" or "/Pages";
+
+        /// <summary>
+        /// The objects from which one of <paramref name="targets"/> can be reached without going through a
+        /// page, the targets among them. Visits each object and reference once.
+        /// </summary>
+        private static HashSet<int> LeadingTo(PdfRawObjects copy, IEnumerable<int> all, IEnumerable<int> targets)
         {
-            var found = new List<int>();
-            if (lost.Count == 0) return found;
-            var seen = new HashSet<int>();
-            var todo = new Queue<int>(Refs(start));
-            while (todo.TryDequeue(out int number) && seen.Count < MaxPageNodes)
+            var from = new Dictionary<int, List<int>>();
+            var pages = new HashSet<int>();
+            foreach (int number in all)
             {
-                if (!seen.Add(number)) continue;
-                var root = copy.Listed(number)?.Root;
-                if (root?["/Type"]?.Text is "/Page" or "/Pages") continue;
-                if (lost.Contains(number)) found.Add(number);
-                if (root is not null) foreach (int to in Refs(root)) todo.Enqueue(to);
+                if (copy.Listed(number)?.Root is not { } root) continue;
+                if (IsPageNode(root)) { pages.Add(number); continue; }
+                foreach (int to in Refs(root))
+                {
+                    if (!from.TryGetValue(to, out var list)) from[to] = list = [];
+                    list.Add(number);
+                }
             }
+            var found = new HashSet<int>();
+            var todo = new Stack<int>(targets);
+            while (todo.TryPop(out int number))
+                if (!pages.Contains(number) && found.Add(number) && from.TryGetValue(number, out var back))
+                    foreach (int b in back) todo.Push(b);
             return found;
         }
 
-        /// <summary>The node by itself, so a resource dictionary that is lost is not blamed on what is in it.</summary>
-        private static Node Shallow(Node value) => value.Kind == Kind.Ref ? value : new Node(Kind.Null);
+        /// <summary>Everything reachable from these objects without going through a page.</summary>
+        private static HashSet<int> Within(PdfRawObjects copy, IEnumerable<int> start)
+        {
+            var found = new HashSet<int>();
+            var todo = new Stack<int>(start);
+            while (todo.TryPop(out int number))
+            {
+                if (found.Contains(number)) continue;
+                var root = copy.Listed(number)?.Root;
+                if (IsPageNode(root)) continue;
+                found.Add(number);
+                if (root is not null) foreach (int to in Refs(root)) todo.Push(to);
+            }
+            return found;
+        }
 
         private static Node? Resolve(PdfRawObjects file, Node? node) =>
             node is { Kind: Kind.Ref } ? file.Listed((int)node.Value)?.Root : node;

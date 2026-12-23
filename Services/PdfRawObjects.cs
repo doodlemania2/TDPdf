@@ -10,9 +10,13 @@ namespace TDPdf.Services
     /// <remarks>
     /// It sees plain objects only. Those packed into an object stream, and files whose
     /// cross-reference is itself a stream, are reported as unknown, never as absent.
+    /// <para>The work is limited to a few passes over the file, because a hostile one can make every object
+    /// run on to the end. Past the limit any member throws <see cref="WorkLimitException"/>.</para>
     /// </remarks>
     internal sealed class PdfRawObjects
     {
+        internal sealed class WorkLimitException() : Exception("The file takes too much work to check.");
+
         internal enum Kind { Null, Name, Ref, Number, String, Array, Dict }
 
         internal sealed class Node(Kind kind)
@@ -39,6 +43,7 @@ namespace TDPdf.Services
 
         private const int MaxDepth = 256;
         private readonly byte[] _b;
+        private long _workLeft;
         private readonly Dictionary<int, List<int>> _headers = [];   // object number -> positions after "obj"
         private readonly List<int> _headerStarts = [];
         private readonly Dictionary<int, int> _xref = [];            // object number -> offset, -1 when free
@@ -47,6 +52,7 @@ namespace TDPdf.Services
         internal PdfRawObjects(byte[] bytes)
         {
             _b = bytes;
+            _workLeft = 16L * bytes.Length + 1_000_000;
             FindHeaders();
             XrefReadable = ReadXrefChain();
         }
@@ -97,11 +103,12 @@ namespace TDPdf.Services
                 length = (int)declared.Value;
                 if (At(SkipSpace(o.StreamStart + length), "endstream"u8)) return true;
             }
-            int end = _b.AsSpan(o.StreamStart).IndexOf("endstream"u8);
-            if (end < 0) return false;
             int next = _headerStarts.BinarySearch(o.StreamStart);
             if (next < 0) next = ~next;
-            if (next < _headerStarts.Count && _headerStarts[next] < o.StreamStart + end) return false;
+            int limit = (next < _headerStarts.Count ? _headerStarts[next] : _b.Length) - o.StreamStart;
+            Spend(limit);
+            int end = _b.AsSpan(o.StreamStart, limit).IndexOf("endstream"u8);
+            if (end < 0) return false;
             length = end;
             // The line end before the keyword is not data.
             if (length > 0 && _b[o.StreamStart + length - 1] == '\n') length--;
@@ -129,6 +136,11 @@ namespace TDPdf.Services
                 places.Add(from);
                 _headerStarts.Add(p);
             }
+        }
+
+        private void Spend(int bytes)
+        {
+            if ((_workLeft -= bytes + 1L) < 0) throw new WorkLimitException();
         }
 
         private bool Back(ref int p, Func<byte, bool> while_)
@@ -223,22 +235,25 @@ namespace TDPdf.Services
                 case (byte)'/':
                     return new Node(Kind.Name) { Text = ReadName(ref p) };
                 case (byte)'(':
-                    int open = 0;
+                    int open = 0, from = p;
                     for (; p < _b.Length; p++)
                     {
                         if (_b[p] == '\\') p++;
                         else if (_b[p] == '(') open++;
-                        else if (_b[p] == ')' && --open == 0) { p++; return new Node(Kind.String); }
+                        else if (_b[p] == ')' && --open == 0) { Spend(++p - from); return new Node(Kind.String); }
                     }
                     p = _b.Length;
+                    Spend(p - from);
                     state?.Damage();
                     return new Node(Kind.String);
                 case (byte)'<' when p + 1 < _b.Length && _b[p + 1] == '<':
                     p += 2;
                     return ReadDict(ref p, depth, state);
                 case (byte)'<':
+                    int hex = p;
                     for (p++; p < _b.Length && (IsSpace(_b[p]) || char.IsAsciiHexDigit((char)_b[p])); p++) { }
                     if (p < _b.Length && _b[p] == '>') p++; else state?.Damage();
+                    Spend(p - hex);
                     return new Node(Kind.String);
                 case (byte)'[':
                     p++;
@@ -260,6 +275,7 @@ namespace TDPdf.Services
             if (AtEnd(p)) return null;
             int start = p;
             while (p < _b.Length && IsRegular(_b[p])) p++;
+            Spend(p - start);
             string word = Encoding.Latin1.GetString(_b, start, Math.Min(p - start, 64));
             if (word == "null") return new Node(Kind.Null);
             if (word is "true" or "false") return new Node(Kind.Number);
@@ -301,6 +317,7 @@ namespace TDPdf.Services
         {
             int start = p++;
             while (p < _b.Length && IsRegular(_b[p])) p++;
+            Spend(p - start);
             string name = Encoding.Latin1.GetString(_b, start, p - start);
             if (!name.Contains('#')) return name;
             var sb = new StringBuilder();
@@ -314,8 +331,11 @@ namespace TDPdf.Services
             return sb.ToString();
         }
 
-        /// <summary>The object is over here, whether or not everything in it was closed.</summary>
-        private bool AtEnd(int p) => p >= _b.Length || At(p, "endobj"u8) || At(p, "stream"u8) || At(p, "endstream"u8);
+        /// <summary>
+        /// The object is over here, whether or not everything in it was closed: at its closing keyword, or
+        /// where the next object begins.
+        /// </summary>
+        private bool AtEnd(int p) => p >= _b.Length || IsDigit(_b[p]) && _headerStarts.BinarySearch(p) >= 0 || At(p, "endobj"u8) || At(p, "stream"u8) || At(p, "endstream"u8);
 
         private bool Closes(int p, ReadOnlySpan<byte> what) => At(p, what);
 
@@ -323,12 +343,15 @@ namespace TDPdf.Services
 
         private int SkipSpace(int p)
         {
+            int start = p;
             for (; p < _b.Length; p++)
             {
                 if (_b[p] == '%') { while (p < _b.Length && _b[p] is not ((byte)'\r' or (byte)'\n')) p++; }
                 else if (!IsSpace(_b[p])) break;
             }
-            return Math.Min(p, _b.Length);
+            p = Math.Min(p, _b.Length);
+            Spend(Math.Max(0, p - start));
+            return p;
         }
 
         private static bool IsDigit(byte c) => c is >= (byte)'0' and <= (byte)'9';
