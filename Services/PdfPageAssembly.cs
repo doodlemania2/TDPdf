@@ -16,7 +16,8 @@ namespace TDPdf.Services
         /// <summary>
         /// Appends every page of the PDF at <paramref name="path"/> to <paramref name="target"/>. With
         /// <paramref name="newWorkPath"/> a damaged file is appended from a repaired copy
-        /// (<see cref="PdfSourceRepair"/>); without it, it throws. A file that throws adds no pages.
+        /// (<see cref="PdfSourceRepair"/>); without it, or when the repair lost something, it throws. A
+        /// file that throws adds no pages.
         /// </summary>
         internal static Appended AppendFile(PdfDocument target, string path, Func<string>? newWorkPath = null)
         {
@@ -58,6 +59,7 @@ namespace TDPdf.Services
                 target.AddPage(import.Pages[p]);
                 if (labels is not null) taken.Add(labels[p]);
             }
+            PdfSaveNormalizer.ScrubNullContents(target, offset);
             PdfPageLabels.Append(target, offset, labels is null ? null : taken);
             var form = PdfFormMerge.AdoptImportedWidgets(target, offset, import);
             return new Appended(target.PageCount - offset, form.FieldsRenamed);

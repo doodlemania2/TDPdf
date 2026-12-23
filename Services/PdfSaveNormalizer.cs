@@ -20,6 +20,25 @@ namespace TDPdf.Services
             ScrubEmptyOutlines(doc);         // #103: never write a dangling /Outlines reference
             ScrubDegeneratePageBoxes(doc);   // never write a zero-size /CropBox or /MediaBox (Adobe out-of-range)
             ScrubDeadSignatures(doc);        // a rewrite voids signatures; never ship a dead one (PDF/A 6.4.3)
+            ScrubNullContents(doc);          // a blank page has no /Contents, never a null one
+        }
+
+        /// <summary>
+        /// Removes /Contents entries that point at nothing, from page <paramref name="firstPage"/> on. They
+        /// mean a blank page, but text extraction refuses the page over them, and with it the document.
+        /// </summary>
+        internal static void ScrubNullContents(PdfDocument doc, int firstPage = 0)
+        {
+            for (int i = firstPage; i < doc.PageCount; i++)
+            {
+                var page = doc.Pages[i];
+                if (page.Elements["/Contents"] is not { } contents) continue;
+                var value = PdfItems.Deref(contents);
+                if (value is PdfArray parts)
+                    for (int k = parts.Elements.Count - 1; k >= 0; k--)
+                        if (PdfItems.DerefDict(parts.Elements[k]) is null) parts.Elements.RemoveAt(k);
+                if (value is not (PdfArray { Elements.Count: > 0 } or PdfDictionary)) page.Elements.Remove("/Contents");
+            }
         }
 
         private static double RectNum(PdfItem item) =>

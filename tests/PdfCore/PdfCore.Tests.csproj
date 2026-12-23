@@ -172,6 +172,9 @@
     <Compile Include="..\..\Services\PdfPageAssembly.cs" />
     <Compile Include="..\..\Services\PdfPageLabels.cs" />
     <Compile Include="..\..\Services\PdfSourceRepair.cs" />
+    <Compile Include="..\..\Services\PdfRawObjects.cs" />
+    <Compile Include="..\..\Services\PdfRepairLoss.cs" />
+    <Compile Include="..\..\Services\CombineReport.cs" />
     <Compile Include="..\..\Services\PdfFieldChrome.cs" />
     <Compile Include="..\..\Services\FormOcrPolicy.cs" />
     <Compile Include="..\..\Services\WheelPageFlipGate.cs" />

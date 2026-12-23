@@ -1073,7 +1073,13 @@ namespace TDPdf
                 _mergeFormRenames = 0;
                 _mergeRepairs = 0;
                 foreach (var file in mergeFiles)
-                    AppendPdfFileToDoc(doc, file, repair: true);
+                {
+                    try { AppendPdfFileToDoc(doc, file, repair: true); }
+                    catch (PdfContentLostException ex)
+                    {
+                        throw new InvalidOperationException($"{System.IO.Path.GetFileName(file)}: {ex.Message}", ex);
+                    }
+                }
                 // Merge only ever APPENDS, so every existing page keeps its number and its geometry:
                 // the unsaved annotations are still exactly right and need no remapping. The default
                 // clear used to throw them all away for pages the merge never touched.
@@ -2901,11 +2907,11 @@ namespace TDPdf
         {
             SetStatus($"Merging {found.Count} dropped items…");
             string? tempPath;
-            var skipped = new List<string>();
+            var report = new CombineReport();
             try
             {
                 // Build off the UI thread so the window stays responsive while it works.
-                tempPath = await Task.Run(() => BuildCombinedPdf(found, skipped));
+                tempPath = await Task.Run(() => BuildCombinedPdf(found, report));
             }
             catch (Exception ex)
             {
@@ -2919,21 +2925,16 @@ namespace TDPdf
             {
                 CleanupDirs(tempDirs);
                 SetStatus("Nothing could be read from the dropped files");
+                if (report.Text() is { } nothing)
+                    TdpDialog.Show(this, nothing, "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             await OpenInTabAsync(tempPath);
-            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count - skipped.Count} item(s) into one PDF");
+            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count - report.Skipped} item(s) into one PDF");
             CleanupDirs(tempDirs);
-            if (skipped.Count > 0)
-            {
-                const int shown = 10;
-                string names = string.Join("\n", skipped.Take(shown).Select(System.IO.Path.GetFileName));
-                if (skipped.Count > shown) names += $"\nand {skipped.Count - shown} more";
-                TdpDialog.Show(this, "These files could not be read, so the combined PDF does not include them. "
-                    + $"A file may be damaged or protected with a password.\n\n{names}",
-                    "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
+            if (report.Text() is { } told)
+                TdpDialog.Show(this, told, "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         // Opens the given image(s) as a single unsaved imported-PDF tab (same UNSAVED flow as New:
@@ -3018,19 +3019,23 @@ namespace TDPdf
         // Builds one PDF from a mix of PDFs (pages imported in order) and images (one page each).
         // Unreadable / encrypted entries are skipped rather than aborting the whole merge, and named in
         // skipped so the caller can say so. Returns a temp PDF path, or null if nothing could be read.
-        private static string? BuildCombinedPdf(List<string> files, List<string> skipped)
+        private static string? BuildCombinedPdf(List<string> files, CombineReport report)
         {
             using var outPdf = new PdfDocument();
             foreach (var f in files)
             {
                 if (IsPdfPath(f))
                 {
-                    try { PdfPageAssembly.AppendFile(outPdf, f, () => TDPdf.Services.TempFilePolicy.NewPath("fixed")); } catch { skipped.Add(f); }
+                    try
+                    {
+                        if (PdfPageAssembly.AppendFile(outPdf, f, () => TDPdf.Services.TempFilePolicy.NewPath("fixed")).Repaired) report.Repaired(f);
+                    }
+                    catch (Exception ex) { report.Skip(f, ex); }
                 }
                 else
                 {
                     int first = outPdf.PageCount;
-                    try { AddImagePagesFromFile(outPdf, f); } catch { skipped.Add(f); }
+                    try { AddImagePagesFromFile(outPdf, f); } catch (Exception ex) { report.Skip(f, ex); }
                     PdfPageLabels.Append(outPdf, first, null);
                 }
             }

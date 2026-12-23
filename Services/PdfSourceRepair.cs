@@ -21,7 +21,8 @@ namespace TDPdf.Services
         /// Runs <paramref name="read"/> on <paramref name="path"/>, and once more on a repaired copy when
         /// the file is damaged. The copy is at <paramref name="newWorkPath"/>'s path and stays there for
         /// the caller to delete; its path is <paramref name="repairedPath"/>, null when none was needed.
-        /// A file that cannot be repaired either throws the reader's first error.
+        /// A file that cannot be repaired either throws the reader's first error, and one that lost
+        /// something on the way (<see cref="PdfRepairLoss"/>) a <see cref="PdfContentLostException"/>.
         /// </summary>
         internal static T Read<T>(string path, Func<string> newWorkPath, Func<string, T> read, out string? repairedPath)
         {
@@ -35,10 +36,16 @@ namespace TDPdf.Services
                 {
                     if (PdfiumInterop.TryPdfiumRepair(path, copy, refuseProtected: true))
                     {
+                        if (PdfRepairLoss.Find(path, copy) is { } lost) throw new PdfContentLostException(lost, ex);
                         T result = read(copy);
                         repairedPath = copy;
                         return result;
                     }
+                }
+                catch (PdfContentLostException)
+                {
+                    if (ours) TempFilePolicy.TryDelete(copy);
+                    throw;
                 }
                 catch (Exception again) when (again is not OperationCanceledException) { /* the first error says more */ }
                 if (ours) TempFilePolicy.TryDelete(copy);

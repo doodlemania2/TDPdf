@@ -250,7 +250,11 @@ namespace TDPdf
             {
                 if (IsPdfPath(f))
                 {
-                    if (PdfPageAssembly.AppendFile(outPdf, f, () => CliTempFile("clifix")).Repaired) CliSayRepaired(f, con);
+                    try
+                    {
+                        if (PdfPageAssembly.AppendFile(outPdf, f, () => CliTempFile("clifix")).Repaired) CliSayRepaired(f, con);
+                    }
+                    catch (PdfContentLostException ex) { con.WriteLine($"Error: {f}: {ex.Message}"); return 1; }
                 }
                 else
                 {

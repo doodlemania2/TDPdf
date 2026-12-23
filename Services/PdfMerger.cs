@@ -136,6 +136,7 @@ namespace TDPdf.Services
                 // the writer only links the tree we just built when it saves.
                 PdfSaveNormalizer.ScrubDegeneratePageBoxes(outPdf);
                 PdfSaveNormalizer.ScrubDeadSignatures(outPdf);
+                PdfSaveNormalizer.ScrubNullContents(outPdf);
                 AtomicFileWriter.Write(outPdf.Save, destPath, ct);
                 return new Report(outPdf.PageCount, renamed, fileBookmarks, entries, notes);
             }

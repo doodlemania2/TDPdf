@@ -1246,6 +1246,12 @@ namespace TDPdf
             {
                 bool repaired = await Task.Run(
                     () => TDPdf.Services.PdfiumInterop.TryPdfiumRepair(path, fixedPath));
+                if (repaired && await Task.Run(() => TDPdf.Services.PdfRepairLoss.Find(path, fixedPath)) is { } lost)
+                {
+                    TdpDialog.Show(this, $"\"{name}\": {new TDPdf.Services.PdfContentLostException(lost).Message}", "TDPdf",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
                 if (repaired)
                 {
                     try
