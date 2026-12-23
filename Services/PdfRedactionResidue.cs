@@ -51,6 +51,8 @@ namespace TDPdf.Services
             string srcPath, IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage)
         {
             var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Kept apart until the end: each has its own limit, so these can never crowd out a plain word.
+            var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var doc = PdfPigDoc.Open(srcPath);
             using var geometry = PdfReader.Open(srcPath, PdfDocumentOpenMode.Import);
 
@@ -63,7 +65,7 @@ namespace TDPdf.Services
                 bool Inside(double left, double bottom, double right, double top) =>
                     framed.Any(r => PdfPageGeometry.ContainsCenter(r, left, bottom, right, top));
                 var page = doc.GetPage(pageIndex + 1);
-                AddTermsInReadingOrder(terms, page, Inside);
+                AddTermsInReadingOrder(read, page, Inside);
 
                 var run = new List<string>();
                 void Flush()
@@ -86,6 +88,7 @@ namespace TDPdf.Services
                 }
                 Flush();
             }
+            terms.UnionWith(read);
             return terms.ToList();
         }
 
@@ -153,6 +156,9 @@ namespace TDPdf.Services
         /// Hebrew and Arabic are also compared in folded form (<see cref="RtlReadingOrder.Fold"/>),
         /// since the page often spells with presentation forms or vowel points what a title does not.
         /// Such a match has no exact place in the title, so the title goes whole.
+        ///
+        /// Matches that overlap are all taken out. The same words are listed in more than one spelling
+        /// and a plain replace would let one of them use up the start of another and leave its end.
         /// </remarks>
         private sealed class TermMatcher
         {
@@ -162,7 +168,7 @@ namespace TDPdf.Services
             {
                 if (terms is null || terms.Count == 0) return;
                 var parts = terms.OrderByDescending(t => t.Length).Select(t => Regex.Escape(t).Replace("\\ ", "\\s+"));
-                _re = new Regex(string.Join("|", parts),
+                _re = new Regex("(?=(" + string.Join("|", parts) + "))",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
                 _folded = terms.Where(RtlReadingOrder.HasRightToLeft).Select(RtlReadingOrder.FoldPhrase)
                     .Where(f => f.Length >= 3).Distinct().ToList();
@@ -170,8 +176,27 @@ namespace TDPdf.Services
             internal bool IsMatch(string s) => _re is not null && _re.IsMatch(s) || IsFoldedMatch(s);
             internal string Replace(string s)
             {
-                string replaced = _re is null ? s : _re.Replace(s, "[redacted]");
+                string replaced = _re is null ? s : ReplaceAll(_re, s);
                 return IsFoldedMatch(replaced) ? "[redacted]" : replaced;
+            }
+            // The expression looks ahead, so it reports the longest term at every position.
+            private static string ReplaceAll(Regex re, string s)
+            {
+                var sb = new System.Text.StringBuilder();
+                int start = -1, end = 0;   // the stretch being taken out, and how far the text is dealt with
+                foreach (System.Text.RegularExpressions.Match m in re.Matches(s))
+                {
+                    var g = m.Groups[1];
+                    if (start < 0 || g.Index >= end)
+                    {
+                        if (start >= 0) sb.Append("[redacted]");
+                        sb.Append(s, end, g.Index - end);
+                        start = g.Index;
+                    }
+                    end = Math.Max(end, g.Index + g.Length);
+                }
+                if (start >= 0) sb.Append("[redacted]");
+                return sb.Append(s, end, s.Length - end).ToString();
             }
             private bool IsFoldedMatch(string s)
             {

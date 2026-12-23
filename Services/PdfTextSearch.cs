@@ -151,7 +151,10 @@ namespace TDPdf.Services
                     if (!accepted.Any(a => h.Start <= a.End && a.Start <= h.End)) { accepted.Add(h); hits.Add(h); }
             }
 
-            if (RtlReadingOrder.HasRightToLeft(query)) hits.RemoveAll(h => ReadsBackward(words, h));
+            // Only ever adds. What was found in stored order stays, even where the letters run the wrong
+            // way on the page: a program that knows nothing of right-to-left text writes a word as
+            // typed from the left, and that file cannot be told from one that holds another word
+            // painted the right way round. An extra mark can be seen and undone, a missing one cannot.
             AddRightToLeftHits(words, query, hits);
 
             foreach (var h in hits.OrderBy(h => h.Start)) result.Add(h.Match);
@@ -283,35 +286,6 @@ namespace TDPdf.Services
                 reach = Math.Max(reach, w.Right);
             }
             return parts.Count == 1 ? new[] { line } : parts.Select(p => p.Fill(line.Source));
-        }
-
-        /// <summary>
-        /// True for a match whose right-to-left letters run from left to right on the page: the file
-        /// stores them in the order they are painted, so what was matched is the word backward, not
-        /// anything a reader sees there. Only a match that is that and nothing else counts.
-        /// </summary>
-        private static bool ReadsBackward(List<SearchWord> words, Hit hit)
-        {
-            var letters = new List<SearchLetter>();
-            int counter = 0;
-            foreach (var word in words)
-                foreach (var letter in word.Letters)
-                {
-                    int first = counter;
-                    counter += letter.Value.Length;
-                    if (counter > hit.Start && first <= hit.End && !string.IsNullOrWhiteSpace(letter.Value)) letters.Add(letter);
-                }
-            if (letters.Count < 2) return false;
-            int angle = letters[0].Angle;
-            double left = double.MinValue;
-            foreach (var letter in letters)
-            {
-                if (letter.Angle != angle || !RtlReadingOrder.HasRightToLeft(letter.Value)) return false;
-                double x = TextAngle.BoxToFrame(angle, letter.Left, letter.Bottom, letter.Right, letter.Top).Left;
-                if (x <= left) return false;
-                left = x;
-            }
-            return true;
         }
 
         private static void AddRightToLeftHits(List<SearchWord> words, string query, List<Hit> hits)

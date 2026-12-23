@@ -10,7 +10,7 @@ internal sealed class PlacedText
 {
     internal const double Size = 12, Advance = 7.2;
     private readonly Dictionary<char, char> _codes = new();
-    private readonly StringBuilder _content = new();
+    private readonly List<StringBuilder> _pages = new() { new() };
 
     /// <summary>
     /// Paints a line as it LOOKS, left to right in its own frame, starting at (x, y) and running at
@@ -19,20 +19,30 @@ internal sealed class PlacedText
     /// </summary>
     internal PlacedText Line(string visual, double x, double y, double angle = 0, bool fromRight = false)
     {
+        var glyphs = visual.Select((c, i) => (c, (double)i));
+        return Glyphs(fromRight ? glyphs.Reverse() : glyphs, x, y, angle);
+    }
+
+    /// <summary>Paints glyphs in the order given, each at its own column of the line.</summary>
+    internal PlacedText Glyphs(IEnumerable<(char Value, double Column)> glyphs, double x, double y, double angle = 0)
+    {
         double a = angle * Math.PI / 180, cos = Math.Cos(a), sin = Math.Sin(a);
-        var order = Enumerable.Range(0, visual.Length);
-        foreach (int i in fromRight ? order.Reverse() : order)
+        foreach (var (value, i) in glyphs)
         {
-            if (visual[i] == ' ') continue;
-            if (!_codes.TryGetValue(visual[i], out char code))
-                _codes[visual[i]] = code = (char)(_codes.Count < 26 ? 'A' + _codes.Count : 'a' + _codes.Count - 26);
-            _content.Append(CultureInfo.InvariantCulture,
+            if (value == ' ') continue;
+            if (!_codes.TryGetValue(value, out char code))
+                _codes[value] = code = (char)(_codes.Count < 26 ? 'A' + _codes.Count : 'a' + _codes.Count - 26);
+            _pages[^1].Append(CultureInfo.InvariantCulture,
                 $"BT /F1 {Size} Tf {cos:F5} {sin:F5} {-sin:F5} {cos:F5} {x + cos * i * Advance:F3} {y + sin * i * Advance:F3} Tm ({code}) Tj ET\n");
         }
         return this;
     }
 
-    internal void Save(string path, int rotate = 0, Func<RawPdf, int, string>? catalog = null)
+    /// <summary>What follows goes on another page.</summary>
+    internal PlacedText NextPage() { _pages.Add(new()); return this; }
+
+    /// <param name="catalog">Adds objects after the last page's content, whose number it is given; the pages come straight after those.</param>
+    internal void Save(string path, int rotate = 0, Func<RawPdf, int, string>? catalog = null, int height = 800)
     {
         if (_codes.Count > 52) throw new InvalidOperationException("too many different characters for the fixture");
         var pdf = new RawPdf();
@@ -47,9 +57,9 @@ internal sealed class PlacedText
                                  "/Ascent 800 /Descent -200 /CapHeight 700 /ItalicAngle 0 /StemV 80 >>");
         int font = pdf.Add("<< /Type /Font /Subtype /TrueType /BaseFont /TestMono /FirstChar 65 /LastChar 122 " +
                            $"/FontDescriptor {descriptor} 0 R /Widths [{string.Join(" ", Enumerable.Repeat("600", 58))}] /ToUnicode {map} 0 R >>");
-        int content = pdf.Stream("", _content.ToString());
-        // The page is the object after these and whatever the catalog callback adds.
-        if (catalog is not null) pdf.Catalog = catalog(pdf, content);
-        pdf.Save(path, $"/MediaBox [0 0 600 800] /Rotate {rotate} /Resources << /Font << /F1 {font} 0 R >> >> /Contents {content} 0 R");
+        var contents = _pages.Select(p => pdf.Stream("", p.ToString())).ToList();
+        if (catalog is not null) pdf.Catalog = catalog(pdf, contents[^1]);
+        pdf.Save(path, contents.Select(c =>
+            $"/MediaBox [0 0 600 {height}] /Rotate {rotate} /Resources << /Font << /F1 {font} 0 R >> >> /Contents {c} 0 R").ToArray());
     }
 }
