@@ -237,6 +237,7 @@ Duplicate.Run(Check, tmp);
 LetterSpacing.Run(Check);
 RtlLayout.Run(Check);
 RtlReadingOrderTests.Run(Check);
+FieldTextLayoutTests.Run(Check);
 XrefRevisions.Run(Check);
 ProtectedStrings.Run(Check);
 XrefStreamSize.Run(Check);

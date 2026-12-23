@@ -1222,8 +1222,7 @@ namespace TDPdf
                         var combFonts = new FieldFontCache(family, fontSize);
                         if (combFonts.Base is not { } combFont) return false;
 
-                        string oneLine = text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
-                        if (oneLine.Length > combLen) oneLine = oneLine[..combLen];
+                        string oneLine = FieldTextLayout.Comb(text, combLen);
                         // Each cell's family, by UTF-16 index (the cell walk below is per char).
                         var cellFamily = new string?[oneLine.Length];
                         int at = 0;
@@ -1236,8 +1235,10 @@ namespace TDPdf
                                 new XRect(i * cellW, 0, cellW, fieldH), XStringFormats.Center);
                         }
                     }
-                    else if (runs is not null)
+                    else if (runs is not null || isMultiLine && FieldTextLayout.IsReordered(text))
                     {
+                        // Hebrew over several lines comes this way too: each line has to be put in
+                        // visual order after it is broken, which XTextFormatter cannot do.
                         DrawFieldRuns(gfx, text, family, fontSize, fieldW, fieldH, isMultiLine, pad);
                     }
                     else if (isMultiLine)
@@ -1249,7 +1250,7 @@ namespace TDPdf
                     }
                     else
                     {
-                        gfx.DrawString(text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' '),
+                        gfx.DrawString(FieldTextLayout.SingleLine(text),
                             font, XBrushes.Black,
                             new XRect(pad, 0, Math.Max(1, fieldW - pad * 2), fieldH),
                             quadding == 1 ? XStringFormats.Center
@@ -1324,24 +1325,11 @@ namespace TDPdf
             if (!isMultiLine)
             {
                 // XGraphicsPdfRenderer's CenterLeft: half the box plus half of 3/4 of the ascent.
-                DrawLine(text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' '),
-                         fieldH / 2 + ascent * 3 / 8);
+                DrawLine(FieldTextLayout.SingleLine(text), fieldH / 2 + ascent * 3 / 8);
                 return;
             }
 
-            double innerW = Math.Max(1, fieldW - pad * 2);
-            var lines = new List<string>();
-            foreach (var para in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
-            {
-                string current = "";
-                foreach (var word in para.Split(' '))
-                {
-                    string candidate = current.Length == 0 ? word : current + " " + word;
-                    if (current.Length > 0 && Measure(candidate) > innerW) { lines.Add(current); current = word; }
-                    else current = candidate;
-                }
-                lines.Add(current);
-            }
+            var lines = FieldTextLayout.Lines(text, Math.Max(1, fieldW - pad * 2), Measure);
             // Lines past the bottom are clipped by the caller's IntersectClip.
             for (int i = 0; i < lines.Count; i++)
             {
