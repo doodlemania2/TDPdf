@@ -1876,7 +1876,7 @@ namespace TDPdf
                     "The original file on disk is unchanged until you continue. To keep the signed " +
                     "original, cancel and use Save As instead.",
                     "Save anyway", "Cancel",
-                    "Saving Removes the Signature", MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                    "Saving Removes the Signature", MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes;
             }
 
             string what = signed > 0
@@ -1893,7 +1893,7 @@ namespace TDPdf
                 "The original file on disk is unchanged until you continue. To keep the signature, " +
                 "cancel and work on a copy instead.",
                 "Save anyway", "Cancel",
-                "Saving Removes the Signature", MessageBoxImage.Warning);
+                "Saving Removes the Signature", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 
@@ -2119,7 +2119,7 @@ namespace TDPdf
             var res = TdpDialog.Show(this,
                 $"Save \"{System.IO.Path.GetFileName(_ctx.OriginalPath)}\" without its password protection?\n\n" +
                 "The file is rewritten in place and anyone will be able to open it. TDPdf cannot put the password back.",
-                "Remove Password", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+                "Remove Password", MessageBoxButton.OKCancel, MessageBoxImage.Warning, defaultToCancel: true);
             if (res != MessageBoxResult.OK) return;
 
             await SaveInPlaceAsync(removingPassword: true);
@@ -2159,7 +2159,7 @@ namespace TDPdf
                 if (!File.Exists(corrected)) return true;
                 if (TdpDialog.Show(owner,
                         $"{System.IO.Path.GetFileName(corrected)} already exists.\nDo you want to replace it?",
-                        "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                        "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes)
                     return true;
             }
         }
@@ -2599,7 +2599,7 @@ namespace TDPdf
                                 "TDPdf couldn't make a print copy of the open document, so this would print " +
                                 "the last saved version. Unsaved changes (such as rotated, deleted or " +
                                 "reordered pages) will not be in the printout.\n\nPrint the last saved version anyway?",
-                                "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                                "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true) != MessageBoxResult.Yes)
                         {
                             SetStatus("Print canceled");
                             return;

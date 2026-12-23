@@ -2179,7 +2179,7 @@ namespace TDPdf
                     : $"You have unsaved changes in {dirtyCount} open files. Close TDPdf without saving?";
                 var res = TdpDialog.ShowYesNo(this, msg,
                     "Close Without Saving", "Cancel",
-                    "TDPdf", MessageBoxImage.Warning);
+                    "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes)
                 {
                     e.Cancel = true;
@@ -2691,7 +2691,8 @@ namespace TDPdf
                 Content = "Close",
                 Style = (Style)FindResource("DarkButton"),
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Padding = new Thickness(18, 6, 18, 6)
+                Padding = new Thickness(18, 6, 18, 6),
+                IsCancel = true   // Esc closes Settings; every change is already applied
             };
             close.Click += (_, _) => win.Close();
             panel.Children.Add(close);
@@ -5070,7 +5071,7 @@ namespace TDPdf
                 $"Permanently remove the content under {markCount} marked area{(markCount == 1 ? "" : "s")}?\n\n" +
                 "The text and images underneath are deleted from the PDF, not covered over. " +
                 "This cannot be undone, and it clears the undo history." + annotationNote,
-                "Redact Permanently", "Cancel", "Redact", MessageBoxImage.Warning);
+                "Redact Permanently", "Cancel", "Redact", MessageBoxImage.Warning, defaultToCancel: true);
             if (confirm != MessageBoxResult.Yes) return;
 
             using var op = Telemetry.StartOperation("Redact");
@@ -5188,7 +5189,7 @@ namespace TDPdf
                 "selectable, or readable by a screen reader.\n\n" +
                 "Other pages, if any, are redacted normally and keep their text.",
                 "Rasterise and Redact", "Cancel",
-                "Redact", MessageBoxImage.Warning);
+                "Redact", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 
@@ -5279,7 +5280,7 @@ namespace TDPdf
                 "Saving now writes a file that still contains all of the marked content, and the marks " +
                 "themselves are not saved. Use Redact Permanently to remove the content first.",
                 "Save anyway", "Cancel",
-                "Unapplied Redactions", MessageBoxImage.Warning);
+                "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 

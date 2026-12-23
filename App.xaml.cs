@@ -1589,8 +1589,9 @@ namespace TDPdf
         {
             MessageBoxResult Prompt(string message, string title, MessageBoxButton buttons, MessageBoxImage image) =>
                 owner != null
-                    ? TdpDialog.Show(owner, message, title, buttons, image)
-                    : MessageBox.Show(message, title, buttons, image);
+                    ? TdpDialog.Show(owner, message, title, buttons, image, defaultToCancel: buttons == MessageBoxButton.YesNo)
+                    : MessageBox.Show(message, title, buttons, image,
+                        buttons == MessageBoxButton.YesNo ? MessageBoxResult.No : MessageBoxResult.None);
 
             if (!silent)
             {

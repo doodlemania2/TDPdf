@@ -539,7 +539,12 @@ namespace TDPdf
                 }
 
                 urlBox.LostKeyboardFocus += (_, _) => Commit();
-                urlBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Commit(); } };
+                urlBox.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter) { e.Handled = true; Commit(); }
+                    // Esc goes on to close Settings: put the old address back so losing focus saves nothing.
+                    else if (e.Key == Key.Escape) urlBox.Text = resolved?.BaseUrl ?? userUrl;
+                };
             }
 
             if (resolved is not { } live) return;
@@ -595,7 +600,7 @@ namespace TDPdf
                         $"Disconnect from {host}?\n\n" +
                         "This removes the sign-in from this computer. If you connected with an API token, it " +
                         $"stays valid on {host} until you delete it there, under Settings → API Tokens.",
-                        "Disconnect", "Cancel", "Electronic Signature", MessageBoxImage.Question);
+                        "Disconnect", "Cancel", "Electronic Signature", MessageBoxImage.Question, defaultToCancel: true);
                     if (answer == MessageBoxResult.Yes)
                         SetStatus(DocumensoCredentialStore.Delete()
                             ? $"Disconnected from {host}."

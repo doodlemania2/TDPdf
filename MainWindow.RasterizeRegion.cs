@@ -79,7 +79,7 @@ namespace TDPdf
                     $"This page cannot have its content taken out safely: {why}.\n\n" +
                     "TDPdf can still put the picture over the area, but the text and graphics under it " +
                     "will stay in the file, and can still be searched, selected and copied.",
-                    "Add picture only", "Cancel", "Rasterize Region", MessageBoxImage.Warning);
+                    "Add picture only", "Cancel", "Rasterize Region", MessageBoxImage.Warning, defaultToCancel: true);
                 if (answer != MessageBoxResult.Yes) return;
                 removeContent = false;
             }

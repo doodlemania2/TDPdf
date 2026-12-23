@@ -74,7 +74,7 @@ namespace TDPdf
                 string what = existing.Count == 1 ? "1 file already exists" : $"{existing.Count} files already exist";
                 var answer = TdpDialog.ShowYesNo(this,
                     $"{what} in {DescribeFolder(outDir)}:\n{names}{more}\n\nReplace {(existing.Count == 1 ? "it" : "them")}?",
-                    "Replace", "Cancel", "Export Pages as Images", MessageBoxImage.Warning);
+                    "Replace", "Cancel", "Export Pages as Images", MessageBoxImage.Warning, defaultToCancel: true);
                 if (answer != MessageBoxResult.Yes) return;
             }
 

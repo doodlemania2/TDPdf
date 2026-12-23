@@ -635,7 +635,7 @@ namespace TDPdf
                 var res = TdpDialog.ShowYesNo(this,
                     $"\"{name}\" has unsaved changes.",
                     "Close Without Saving", "Cancel",
-                    "TDPdf", MessageBoxImage.Warning);
+                    "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes) return;
                 if (!_tabs.Contains(ctx)) return;   // the modal pumped messages; it may be gone
             }

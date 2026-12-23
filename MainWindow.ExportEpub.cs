@@ -33,7 +33,7 @@ namespace TDPdf
             {
                 var go = TdpDialog.ShowYesNo(this,
                     "This document has redaction marks that have not been applied yet. The text under them is still in the file and would be in the book.\n\nExport anyway?",
-                    "Export", "Cancel", "Export as EPUB", MessageBoxImage.Warning);
+                    "Export", "Cancel", "Export as EPUB", MessageBoxImage.Warning, defaultToCancel: true);
                 if (go != MessageBoxResult.Yes) return;
             }
 

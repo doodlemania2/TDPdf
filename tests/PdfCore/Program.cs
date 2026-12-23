@@ -285,6 +285,7 @@ DocumensoConnect.Run(Check);
 DocumensoWeb.Run(Check);
 SaveNormalize.Run(Check);
 PureLogic.Run(Check);
+PromptDefaults.Run(Check);
 CleanupSecurity.Run(Check, tmp);
 AnnotationBakeTests.Run(Check, tmp);
 StampTests.Run(Check, tmp);
