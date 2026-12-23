@@ -33,6 +33,8 @@ internal static class PromptDefaults
         ("MainWindow.Attachments.cs", "\"Save anyway\""),
         ("MainWindow.Attachments.cs", "\"Keep both\""),
         ("MainWindow.RasterizeRegion.cs", "\"Add picture only\""),
+        ("MainWindow.PageImages.cs", "\"Cover and redraw\""),
+        ("MainWindow.Paragraphs.cs", "The original words stay in the file under the cover."),
         ("MainWindow.ESignature.cs", "\"Disconnect\", \"Cancel\""),
         ("Services/DocumensoConnectWindow.cs", "\"Disconnect\", \"Cancel\""),
         ("Services/DocumensoRequestsWindow.cs", "\"Cancel request\", \"Keep it\""),
@@ -40,7 +42,7 @@ internal static class PromptDefaults
     ];
 
     private static readonly Regex Destructive = new(
-        @"\bdelete\b|\bdiscard|without saving|cannot be undone|cannot put .* back|\banyway\b|permanently|\breplace (it|them)\b|\bdisconnect\b|\buninstall ",
+        @"\bdelete\b|\bdiscard|without saving|cannot be undone|cannot put .* back|\banyway\b|permanently|\breplace (it|them)\b|\bstays? in the file\b|\bdisconnect\b|\buninstall ",
         RegexOptions.IgnoreCase);
 
     /// <summary>Calls that match the wording but are right as they are, with the reason.</summary>

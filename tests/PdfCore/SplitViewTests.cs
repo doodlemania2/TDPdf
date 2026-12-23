@@ -162,18 +162,55 @@ internal static class SplitViewTests
               OpenRequest.PageIndex(3, 10) == (2, false) && OpenRequest.PageIndex(10, 10) == (9, false) && OpenRequest.PageIndex(11, 10) == (9, true), "");
 
         // The hand-off. A TDPdf up to 3.0.1.0 reads exactly one line and opens it as a path.
-        string message = OpenRequest.ToMessage(new OpenRequest(plan, 4));
+        static string Sent(OpenRequest? request) { var to = new Pipe(); OpenRequest.Send(to, request); return to.Text; }
+        string message = Sent(new OpenRequest(plan, 4));
         Check("page: an older running window still gets the plain path", new StringReader(message).ReadLine() == plan, message);
         Check("page: this version gets path and page", OpenRequest.ReadMessage(new StringReader(message)) == (plan, 4), "");
         Check("page: a message from an older launch has no page", OpenRequest.ReadMessage(new StringReader(plan + "\r\n")) == (plan, null), "");
         Check("page: no file is an empty line, which only brings the window forward",
-              OpenRequest.ToMessage(null) == "\r\n" && OpenRequest.ReadMessage(new StringReader(OpenRequest.ToMessage(null))) == ("", null), "");
+              Sent(null) == "\r\n" && OpenRequest.ReadMessage(new StringReader(Sent(null))) == ("", null), "");
+
+        // 3.0.1.0 closes the pipe once it has its line. A path near 1024 characters fills its read buffer, so
+        // the page is still unread then and its write fails.
+        string longPath = Path.Combine(dir, new string('ü', 1015) + ".pdf");
+        var closes = new Pipe { FailFrom = 2 };
+        bool delivered;
+        try { OpenRequest.Send(closes, new OpenRequest(longPath, 4)); delivered = true; } catch (IOException) { delivered = false; }
+        Check("page: an older window that closes after the path has the file, so no second window opens",
+              delivered && closes.Text == longPath + "\r\n", $"delivered {delivered}, {closes.Writes} writes");
+        var dead = new Pipe { FailFrom = 1 };
+        bool reported;
+        try { OpenRequest.Send(dead, new OpenRequest(longPath, 4)); reported = false; } catch (IOException) { reported = true; }
+        Check("page: a path that did not arrive is a failed hand-off", reported, "");
+        var whole = new Pipe();
+        OpenRequest.Send(whole, new OpenRequest(longPath, null));
+        Check("page: a long path is one write", whole.Writes == 1 && whole.Text == longPath + "\r\n", $"{whole.Writes} writes");
         Check("page: a connection lost after the path still opens the file", OpenRequest.ReadMessage(new BrokenAfterFirstLine(plan)) == (plan, null), "");
+    }
+
+    /// <summary>The sending end of the hand-off; from write <see cref="FailFrom"/> on, the other end has closed.</summary>
+    private sealed class Pipe : MemoryStream
+    {
+        public int Writes;
+        public int FailFrom = int.MaxValue;
+        public string Text => System.Text.Encoding.UTF8.GetString(ToArray());
+
+        // The span overload of a derived MemoryStream ends up here too, so this one override counts every write.
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (++Writes >= FailFrom) throw new IOException("Pipe is broken.");
+            base.Write(buffer, offset, count);
+        }
     }
 
     private sealed class BrokenAfterFirstLine(string first) : StringReader("")
     {
         private bool _read;
-        public override string? ReadLine() => _read ? throw new IOException("pipe is broken") : (_read = true) ? first : null;
+        public override string? ReadLine()
+        {
+            if (_read) throw new IOException("pipe is broken");
+            _read = true;
+            return first;
+        }
     }
 }

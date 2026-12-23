@@ -277,7 +277,7 @@ namespace TDPdf
                     _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
                     if (!createdNew)
                     {
-                        if (TrySendToRunningInstance(OpenRequest.ToMessage(OpenRequest.Resolve(launch, File.Exists))))
+                        if (TrySendToRunningInstance(OpenRequest.Resolve(launch, File.Exists)))
                         {
                             Shutdown(0);
                             return true;
@@ -633,9 +633,9 @@ namespace TDPdf
             "TDPdf.SingleInstance.Pipe." + InstanceIdentity.Suffix;
         private Mutex? _singleInstanceMutex;
 
-        // Sends a file and page (OpenRequest.ToMessage; an empty line = "just focus") to the running
+        // Sends a file and page (OpenRequest.Send; an empty line = "just focus") to the running
         // instance over a named pipe. Returns false if no instance answered.
-        private static bool TrySendToRunningInstance(string message)
+        private static bool TrySendToRunningInstance(OpenRequest? request)
         {
             try
             {
@@ -648,8 +648,7 @@ namespace TDPdf
                     TokenImpersonationLevel.Identification, HandleInheritability.None);
                 client.Connect(3000);
                 if (!PipeOwnedByCurrentUser(client)) return false;
-                using var writer = new StreamWriter(client) { AutoFlush = true };
-                writer.Write(message);
+                OpenRequest.Send(client, request);
                 return true;
             }
             catch

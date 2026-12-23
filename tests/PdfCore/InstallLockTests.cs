@@ -81,6 +81,18 @@ internal static class InstallLockTests
                   code == InstallerExitCodes.AccessDenied && File.ReadAllText(target) == "keep", code.ToString());
         }
 
+        // The Windows open runs only there; these are the decisions it makes on what it opened.
+        const string folder = @"\\?\C:\Users\ann\AppData\Local\TDPdf";
+        Check("the opened lock has to be in the folder that was checked",
+              InstallLock.IsDirectlyIn(folder, folder.ToUpperInvariant() + @"\install.lock", "install.lock")
+              && !InstallLock.IsDirectlyIn(folder, @"\\?\C:\Windows\install.lock", "install.lock")
+              && !InstallLock.IsDirectlyIn(folder, folder + @"\sub\install.lock", "install.lock"), "");
+        Check("a refused open keeps its exit code, and a folder in the way is not \"busy\"",
+              InstallerExitCodes.FromException(InstallLock.ErrorFor(5, "x")) == InstallerExitCodes.AccessDenied
+              && InstallerExitCodes.FromException(InstallLock.ErrorFor(3, "x")) == InstallerExitCodes.Failure, "");
+        if (OperatingSystem.IsWindows())
+            Check("a lock someone holds is told from other failures", InstallLock.IsHeldByAnother((IOException)InstallLock.ErrorFor(32, "x")), "");
+
         int missing = CodeOf(() => InstallLock.Acquire(Path.Combine(root, "no", "such", "x.lock"), true, 1));
         Check("a path problem is an ordinary failure, not \"busy\"", missing == InstallerExitCodes.Failure, missing.ToString());
         Check("a full disk is not mistaken for a held lock",

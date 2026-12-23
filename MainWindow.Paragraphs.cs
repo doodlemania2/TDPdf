@@ -367,7 +367,8 @@ namespace TDPdf
                 "Don't ask again",
                 "Edit Paragraph",
                 MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
+                MessageBoxImage.Question,
+                defaultToCancel: true);
             if (result != MessageBoxResult.Yes) return false;
             if (ticked)
             {

@@ -526,7 +526,7 @@ namespace TDPdf
                 $"This picture can't be changed in place because {reason}.\n\n" +
                 "TDPdf can instead cover it and draw a copy on top. The original picture stays in the file underneath. " +
                 "Use that method?",
-                "Cover and redraw", "Cancel", "Edit picture", MessageBoxImage.Question);
+                "Cover and redraw", "Cancel", "Edit picture", MessageBoxImage.Question, defaultToCancel: true);
             if (answer != MessageBoxResult.Yes) return;
 
             int page = pic.PageIndex;

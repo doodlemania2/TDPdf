@@ -537,8 +537,9 @@ namespace TDPdf
             string checkboxLabel,
             string title = "TDPdf",
             MessageBoxButton buttons = MessageBoxButton.OKCancel,
-            MessageBoxImage image = MessageBoxImage.None)
-            => ShowCore(owner, message, title, buttons, image, checkboxLabel, null, null);
+            MessageBoxImage image = MessageBoxImage.None,
+            bool defaultToCancel = false)
+            => ShowCore(owner, message, title, buttons, image, checkboxLabel, null, null, null, defaultToCancel);
 
         private static (MessageBoxResult result, bool ticked) ShowCore(
             Window? owner,

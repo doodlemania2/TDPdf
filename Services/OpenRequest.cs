@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace TDPdf.Services
 {
@@ -45,15 +46,27 @@ namespace TDPdf.Services
             (Math.Clamp(page - 1, 0, Math.Max(0, pageCount - 1)), page > pageCount);
 
         /// <summary>
-        /// What is written to the running window: the plain path on the first line, and the page on a
-        /// second one. A TDPdf up to 3.0.1.0 reads one line and so still opens the file. Written in one
-        /// piece, because that version closes the pipe as soon as it has its line.
+        /// Hands the request to the running window: the plain path on the first line, and the page on a
+        /// second one. A TDPdf up to 3.0.1.0 reads one line, opens it and closes the pipe, so it still opens
+        /// the file. Returns once the first line is delivered, whatever happens to the second; throws when
+        /// the first is not.
         /// </summary>
-        public static string ToMessage(OpenRequest? request) =>
-            (request?.Path ?? "") + "\r\n" + (request?.Page is int n ? PageKey + n.ToString(CultureInfo.InvariantCulture) + "\r\n" : "");
+        /// <remarks>
+        /// Each line is one write of all its bytes. The path and the page are two writes and not one: when a
+        /// write fails there is no telling how much of it was read, so with both lines in one write an older
+        /// window that closed after a long path looked like a window that never got it, and a second one
+        /// opened the same file.
+        /// </remarks>
+        public static void Send(Stream pipe, OpenRequest? request)
+        {
+            pipe.Write(Encoding.UTF8.GetBytes((request?.Path ?? "") + "\r\n"));
+            if (request?.Page is not int page) return;
+            try { pipe.Write(Encoding.UTF8.GetBytes(PageKey + page.ToString(CultureInfo.InvariantCulture) + "\r\n")); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException) { /* an older window has gone already, with the file */ }
+        }
 
         /// <summary>
-        /// Reads <see cref="ToMessage"/>. The second line is absent from an older TDPdf, and may be lost
+        /// Reads what <see cref="Send"/> wrote. The second line is absent from an older TDPdf, and may be lost
         /// with the connection: the file is opened all the same.
         /// </summary>
         public static (string? Path, int? Page) ReadMessage(TextReader reader)
