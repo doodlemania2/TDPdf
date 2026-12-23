@@ -709,38 +709,45 @@ namespace TDPdf
             Loaded += async (_, _) =>
             {
                 _uiReady = true;
-                RefreshRecentFilesUi();
-
-                // Nothing is open yet, so start on the collapsed rail (instant — no glide before the
-                // first paint). A file from the command line or the restored session expands it below,
-                // via FinishOpenFileAsync.
-                SyncSidebarToDocState(hasDoc: _doc is not null, startup: true);
-
                 // --new-window (tab tear-off / "Move to New Window") and --read-only (split view) windows
                 // are single-purpose windows spun up around one specific document, so they must not
                 // pull in whatever multi-tab session was last saved from some unrelated window.
                 // WindowLaunch reads the switches in any order and finds the document among them.
                 bool isTearOffLaunch = _launch.SeparateWindow;
-                // Only the first TDPdf window owns (and restores) the saved session; see SaveSession.
-                bool ownsSession = RegisterSessionWindow() && !isTearOffLaunch;
-                if (ownsSession) ClaimSavedSession();
-                if (_launch.Path is { } launchPath && System.IO.File.Exists(launchPath))
+                try
                 {
-                    await OpenRequestedPathAsync(launchPath);   // an explicitly-requested file wins over the saved session
-                    // The saved session is not offered and is left alone, so it is still there the
-                    // next time TDPdf starts without a file (HandleSessionOnClose skips it).
-                    _sessionPending = ownsSession && _sessionContributed.Count > 0;
-                }
-                else if (ownsSession)
-                    await OfferSessionRestoreAsync();   // otherwise bring last session's tabs back, or offer to
+                    RefreshRecentFilesUi();
 
-                if (App.IsPortable())
+                    // Nothing is open yet, so start on the collapsed rail (instant — no glide before the
+                    // first paint). A file from the command line or the restored session expands it below,
+                    // via FinishOpenFileAsync.
+                    SyncSidebarToDocState(hasDoc: _doc is not null, startup: true);
+
+                    // Only the first TDPdf window owns (and restores) the saved session; see SaveSession.
+                    bool ownsSession = RegisterSessionWindow() && !isTearOffLaunch;
+                    if (ownsSession) ClaimSavedSession();
+                    if (_launch.Path is { } launchPath && System.IO.File.Exists(launchPath))
+                    {
+                        await OpenRequestedPathAsync(launchPath);   // an explicitly-requested file wins over the saved session
+                        // The saved session is not offered and is left alone, so it is still there the
+                        // next time TDPdf starts without a file (HandleSessionOnClose skips it).
+                        _sessionPending = ownsSession && _sessionContributed.Count > 0;
+                    }
+                    else if (ownsSession)
+                        await OfferSessionRestoreAsync();   // otherwise bring last session's tabs back, or offer to
+
+                    if (App.IsPortable())
+                    {
+                        RefreshPortableBadge();
+                        _portableBadge.Visibility = Visibility.Visible;
+                    }
+                }
+                finally
                 {
-                    RefreshPortableBadge();
-                    _portableBadge.Visibility = Visibility.Visible;
+                    // #202: a forward that landed before we were wired up. In a finally because files
+                    // forwarded later wait for this too, and a failed startup must not hold them.
+                    FlushPendingExternalOpen();
                 }
-
-                FlushPendingExternalOpen();   // #202: a forward that landed before we were wired up
 
                 // #132: last, and off the UI thread. Ask whether a newer TDPdf has been released
                 // and, on a managed device, ask Intune to come and get it rather than waiting up to

@@ -133,6 +133,34 @@ internal static class XrefRevisions
             .Add(new() { Plain = { (2, 0, Pages("7 0 R")), (7, 0, Page(400)) }, Free = { 3 }, Xref = 9 }));
         File("hybrid file: the page is only in /XRefStm", new RevisedPdf().Hybrid());
 
+        // Files the unpatched reader opened, which must keep opening.
+        File("/Index one too low, everything packed", new RevisedPdf()
+            .Add(new() { Stms = { (5, [(1, Cat), (2, Pages()), (3, Page(400))]) }, Xref = 6, LabelShift = -1 }));
+        File("/Index one too low, only the page packed", new RevisedPdf()
+            .Add(new() { Plain = { (1, 0, Cat), (2, 0, Pages()) }, Stms = { (5, [(3, Page(400)), (4, "<< /A 1 >>")]) }, Xref = 6, LabelShift = -1 }));
+        File("/Index one too low, then a plain update", new RevisedPdf()
+            .Add(new() { Plain = { (1, 0, Cat), (2, 0, Pages()) }, Stms = { (5, [(3, Page(200)), (4, "<< /A 1 >>")]) }, Xref = 6, LabelShift = -1 })
+            .Add(new() { Plain = { (3, 0, Page(400)) }, Xref = 9 }));
+        const string holder = "<< /Type /ObjStm /N 1 /First 4 /Length 12 >>\nstream\n7 0 << /A 1 >>\nendstream";
+        const string badEntry = "<< /Type /XRef /Size 9 /Index [7 1] /W [1 4 2] /Filter /ASCIIHexDecode /Length 15 >>\nstream\n02000000050063>\nendstream";
+        File("hybrid file with a bad /XRefStm entry", new RevisedPdf()
+            .Add(new() { Plain = { (1, 0, Cat), (2, 0, Pages()), (3, 0, Page(400, "/Foo 7 0 R ")), (5, 0, holder.Replace("/Length 12", "/Length 14")), (6, 0, badEntry) }, XRefStmAt = 6 }));
+
+        {
+            string got;
+            try
+            {
+                var stale = new Revision { Plain = { (1, 0, Cat), (2, 0, Pages()), (3, 0, Page(400, "/Contents 4 0 R ")), (4, 0, "<< /Length 10 >>\nstream\n0 0 9 9 re\nendstream") }, XRefStmAt = 4 };
+                using var doc = PdfReader.Open(new MemoryStream(new RevisedPdf().Add(stale).Bytes()), PdfDocumentOpenMode.Modify);
+                var saved = new MemoryStream();
+                doc.Save(saved, false);
+                using var again = PdfReader.Open(new MemoryStream(saved.ToArray()), PdfDocumentOpenMode.Modify);
+                got = Encoding.ASCII.GetString(again.Pages[0].Contents.CreateSingleContent().Stream.UnfilteredValue).Trim();
+            }
+            catch (Exception ex) { got = $"{ex.GetType().Name}: {ex.Message}"; }
+            Check("a stale /XRefStm on the page's content leaves the content alone", got.Contains("0 0 9 9 re"), got);
+        }
+
         foreach (int stm in new[] { 0, 8 })
         {
             var next = new Revision { Plain = { (3, 0, Page(400, "/Foo 6 0 R ")) }, Xref = 9 };
@@ -171,6 +199,8 @@ file sealed class Revision
     public List<(int num, int stm, int idx)> Raw2 = new();
     public int Xref;            // 0 = classic table
     public bool PrevSelf;
+    public int LabelShift;      // added to the numbers /Index gives objects in object streams
+    public int XRefStmAt;       // classic table: /XRefStm points at this plain object
 }
 
 /// <summary>Writes a PDF one incremental update at a time.</summary>
@@ -192,7 +222,7 @@ file sealed class RevisedPdf
             foreach (var (num, body) in items) { head.Append($"{num} {data.Length} "); data.Append(body).Append('\n'); }
             e.Add((holder, 1, ms.Position, 0));
             A($"{holder} 0 obj\n<< /Type /ObjStm /N {items.Count} /First {head.Length} /Length {head.Length + data.Length} >>\nstream\n{head}{data}\nendstream\nendobj\n");
-            for (int i = 0; i < items.Count; i++) e.Add((items[i].num, 2, holder, i));
+            for (int i = 0; i < items.Count; i++) e.Add((items[i].num + r.LabelShift, 2, holder, i));
         }
         foreach (int f in r.Free) e.Add((f, 0, 0, 1));
         foreach (var (num, stm, idx) in r.Raw2) e.Add((num, 2, stm, idx));
@@ -219,7 +249,7 @@ file sealed class RevisedPdf
             A("xref\n");
             foreach (var x in e.OrderBy(x => x.num))
                 A($"{x.num} 1\n{(x.type == 1 ? x.f2 : 0):0000000000} {x.f3:00000} {(x.type == 1 ? "n" : "f")} \n");
-            A($"trailer\n<< /Size 20 /Root 1 0 R{(prevValue > 0 ? $" /Prev {prevValue}" : "")} >>\nstartxref\n{at}\n%%EOF\n");
+            A($"trailer\n<< /Size 20 /Root 1 0 R{(prevValue > 0 ? $" /Prev {prevValue}" : "")}{(r.XRefStmAt > 0 ? $" /XRefStm {e.First(x => x.num == r.XRefStmAt).f2}" : "")} >>\nstartxref\n{at}\n%%EOF\n");
         }
         prev = at;
         return this;

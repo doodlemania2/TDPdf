@@ -485,13 +485,12 @@ namespace PdfSharpCore.Pdf.IO
                 // TDPdf patch: 3rd and 4th step, newest section first. An object is taken only from its
                 // newest entry. This used to load the object streams of every revision over whatever
                 // was already there, so an object rewritten by a later update came back in its old
-                // version and the next save wrote that old version out. An entry that a later update
-                // replaced is not followed at all: its stream's number may mean something else by now.
+                // version and the next save wrote that old version out.
 
                 // 3rd: Create iRefs for all compressed objects.
                 HashSet<int> compressed = new HashSet<int>();
                 HashSet<int> freed = new HashSet<int>();
-                HashSet<int> objectStreams = new HashSet<int>();
+                Dictionary<int, bool> objectStreams = new Dictionary<int, bool>();   // number, only optional entries
                 List<(PdfObjectID Stream, int Index, bool Optional)> live = new List<(PdfObjectID, int, bool)>();
                 foreach (PdfCrossReferenceStream section in parser.XrefSections)
                 {
@@ -508,20 +507,26 @@ namespace PdfSharpCore.Pdf.IO
                         if (item.Type == 0)
                             freed.Add(item.ObjectNumber);
                         // Is type xref to compressed object?
-                        if (item.Type != 2 || Superseded(item.ObjectNumber))
+                        if (item.Type != 2)
                             continue;
 
-                        // The file is whole without these, so one that cannot be read is left out.
-                        bool optional = section.IsHybridPart || freed.Contains(item.ObjectNumber);
+                        // The file is whole without these, so one that cannot be read is left out. The
+                        // number /Index gives is only a hint: some writers count it wrong. A stream a
+                        // later update replaced may be something else by now.
+                        bool optional = section.IsHybridPart || freed.Contains(item.ObjectNumber)
+                            || Superseded(item.ObjectNumber);
                         PdfObjectID streamID = new PdfObjectID((int)item.Field2);
                         int index = (int)item.Field3;
                         try
                         {
-                            if (!objectStreams.Contains(streamID.ObjectNumber))
+                            if (!objectStreams.TryGetValue(streamID.ObjectNumber, out bool onlyOptional))
                             {
+                                if (optional && !parser.IsObjectStream(streamID))
+                                    continue;
                                 parser.ReadIRefsFromCompressedObject(streamID);
-                                objectStreams.Add(streamID.ObjectNumber);
+                                onlyOptional = true;
                             }
+                            objectStreams[streamID.ObjectNumber] = onlyOptional && optional;
                         }
                         catch (Exception ex) when (optional)
                         {
@@ -555,6 +560,8 @@ namespace PdfSharpCore.Pdf.IO
                         Debug.WriteLine(ex.Message);
                     }
                 }
+                foreach (KeyValuePair<int, bool> loaded in objectStreams)
+                    parser.ReadUnlistedCompressedObjects(new PdfObjectID(loaded.Key), loaded.Value);
 
                 PdfReference[] irefs = document._irefTable.AllReferences;
                 int count = irefs.Length;

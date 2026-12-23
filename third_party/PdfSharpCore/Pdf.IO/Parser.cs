@@ -965,6 +965,46 @@ namespace PdfSharpCore.Pdf.IO
         }
 
         /// <summary>
+        /// TDPdf patch: whether this number names an object stream. Making a PdfObjectStream of any
+        /// other object takes that object's place, so look first when the entry may be out of date.
+        /// </summary>
+        internal bool IsObjectStream(PdfObjectID streamID)
+        {
+            if (!_document._irefTable.ObjectTable.TryGetValue(streamID, out PdfReference iref))
+                return false;
+            PdfObject value = iref.Value ?? ReadObject(null, streamID, false, false);
+            return value is PdfObjectStream
+                || value is PdfDictionary dict && dict.Stream != null && dict.Elements.GetName("/Type") == "/ObjStm";
+        }
+
+        /// <summary>
+        /// TDPdf patch: reads whatever a loaded object stream holds that no usable entry named, so no
+        /// reference is left without an object. What cannot be read becomes null when allowed.
+        /// </summary>
+        internal void ReadUnlistedCompressedObjects(PdfObjectID streamID, bool nullWhenUnreadable)
+        {
+            for (int index = 0; ; index++)
+            {
+                int number = CompressedObjectNumber(streamID, index);
+                if (number < 0)
+                    return;
+                if (!_document._irefTable.ObjectTable.TryGetValue(new PdfObjectID(number), out PdfReference iref)
+                    || iref.Position != -1 || iref.Value != null)
+                    continue;
+                try
+                {
+                    ReadCompressedObject(streamID, index);
+                }
+                catch (Exception ex) when (nullWhenUnreadable)
+                {
+                    Debug.WriteLine(ex.Message);
+                    if (iref.Value == null)
+                        iref.Value = new PdfNullObject(_document);
+                }
+            }
+        }
+
+        /// <summary>
         /// Reads the compressed object with the specified index in the object stream
         /// of the object with the specified object id.
         /// </summary>
@@ -1366,6 +1406,10 @@ namespace PdfSharpCore.Pdf.IO
             ReadDictionary(xrefStream, false);
             ReadSymbol(Symbol.BeginStream);
             ReadStream(xrefStream);
+            // TDPdf patch: a stale offset can land on an ordinary stream. Check before the object takes
+            // its place in the table, or a page's content would be replaced by this section.
+            if (!(xrefStream.Elements.GetValue(PdfCrossReferenceStream.Keys.W) is PdfArray widths) || widths.Elements.Count != 3)
+                throw new PdfReaderException("The object at a cross-reference offset is not a cross-reference stream.");
             XrefSections.Add(xrefStream);
 
             // An additional cross-reference (/Prev) could have been referenced in the first cross-reference by position.
