@@ -59,12 +59,51 @@ internal static class SessionStateTests
             string tmp = Path.Combine(root, "tmp");
             Directory.CreateDirectory(tmp);
             File.WriteAllText(Path.Combine(tmp, "work.pdf"), "x");
-            var (present, missing) = SessionState.SplitExisting(
+            var (present, missing, offline) = SessionState.Triage(
                 new[] { P("real.pdf"), P("gone.pdf"), Path.Combine(tmp, "work.pdf"), P("real.pdf"), null, "" },
-                File.Exists, tmp);
+                File.Exists, Directory.Exists, tmp);
             Check("restore: existing files are kept in order", present.Count == 1 && present[0] == P("real.pdf"), string.Join(",", present));
             Check("restore: vanished files are reported", missing.Count == 1 && missing[0] == P("gone.pdf"), string.Join(",", missing));
-            Check("restore: temp working copies are never reopened", !present.Concat(missing).Any(x => x.StartsWith(tmp)), "");
+            Check("restore: temp working copies are never reopened", !present.Concat(missing).Concat(offline).Any(x => x.StartsWith(tmp)), "");
+            Check("restore: a file missing from a drive that answers has gone, not unreachable", offline.Count == 0, string.Join(",", offline));
+
+            // Two drives: "off" does not answer, "on" does.
+            string[] twoDrives = { P("on-1.pdf"), P("off-1.pdf"), P("on-gone.pdf"), P("off-2.pdf"), P("off-3.pdf") };
+            string? Root(string p) => Path.GetFileName(p).StartsWith("off") ? "off" : "on";
+            int rootAsked = 0, filesAsked = 0;
+            (present, missing, offline) = SessionState.Triage(twoDrives,
+                p => { filesAsked++; return p == P("on-1.pdf"); },
+                r => { rootAsked++; return r == "on"; }, tmp, Root);
+            Check("restore: files on a drive that does not answer are kept, not counted as gone",
+                  offline.SequenceEqual(new[] { P("off-1.pdf"), P("off-2.pdf"), P("off-3.pdf") })
+                  && missing.SequenceEqual(new[] { P("on-gone.pdf") }) && present.SequenceEqual(new[] { P("on-1.pdf") }),
+                  string.Join(",", offline) + " | " + string.Join(",", missing));
+            Check("restore: a drive that does not answer is asked once, not once per file",
+                  rootAsked == 2 && filesAsked == 3, $"{rootAsked} roots, {filesAsked} files");
+            (_, missing, offline) = SessionState.Triage(twoDrives, _ => false, _ => throw new IOException("network"), tmp, Root);
+            Check("restore: a drive that fails to answer counts as unreachable", missing.Count == 0 && offline.Count == 5, "");
+
+            // Closing in the middle of a restore: A is back, B is loading, C has not started; D is another window's.
+            string[] last = { P("d.pdf"), P("a.pdf"), P("b.pdf"), P("c.pdf") };
+            string[] claimed = { P("a.pdf"), P("b.pdf"), P("c.pdf") };
+            var (files, own, active) = SessionState.Combine(last, P("c.pdf"), claimed,
+                open: new[] { P("a.pdf"), P("b.pdf") }, owed: new[] { P("b.pdf"), P("c.pdf") }, mine: P("b.pdf"), restoring: true);
+            Check("session: closing half-way through a restore keeps the tabs still to come, and other windows' files",
+                  files.SequenceEqual(last) && own.SequenceEqual(claimed), string.Join(",", files.Select(Path.GetFileName)));
+            Check("session: and the tab that was in front last time stays the one to select", active == P("c.pdf"), active);
+
+            // Nothing reachable, nothing opened: the list survives the close.
+            (files, own, active) = SessionState.Combine(claimed, P("a.pdf"), claimed, Array.Empty<string>(), claimed, null, restoring: false);
+            Check("session: an unreachable session survives a close with nothing open",
+                  files.SequenceEqual(claimed) && active == P("a.pdf"), string.Join(",", files.Select(Path.GetFileName)));
+
+            // Restored or dismissed: only what is open is kept, and the tab in front is the user's choice.
+            (files, own, active) = SessionState.Combine(last, P("c.pdf"), claimed,
+                new[] { P("a.pdf"), P("n.pdf") }, Array.Empty<string>(), P("n.pdf"), restoring: false);
+            Check("session: once nothing is owed, a closed tab is forgotten and the active tab is this window's",
+                  files.SequenceEqual(new[] { P("d.pdf"), P("a.pdf"), P("n.pdf") }) && active == P("n.pdf"), string.Join(",", files.Select(Path.GetFileName)));
+            (files, own, active) = SessionState.Combine(last, P("c.pdf"), claimed, Array.Empty<string>(), Array.Empty<string>(), null, restoring: false);
+            Check("session: an active file that is no longer in the list is not kept", files.SequenceEqual(new[] { P("d.pdf") }) && active == "", active);
         }
         finally { try { Directory.Delete(root, true); } catch { } }
     }

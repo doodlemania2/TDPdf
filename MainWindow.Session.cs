@@ -22,28 +22,32 @@ namespace TDPdf
 
         /// <summary>
         /// Launch with no file: restores the saved session straight away when "Always restore last
-        /// session" is on, otherwise offers it in a bar. Nothing is offered when every saved file
-        /// has gone, and that is said instead.
+        /// session" is on, otherwise offers it in a bar. Nothing is offered when no saved file can be
+        /// opened, and that is said instead: files that have gone are forgotten, files that cannot be
+        /// reached now are kept for next time.
         /// </summary>
         private async Task OfferSessionRestoreAsync()
         {
             string mode = TDPdf.Properties.Settings.Default.ReopenSession;
-            if (mode == "No" || _sessionContributed.Count == 0) return;
+            if (mode == "No") { _sessionPending = false; return; }
+            if (!_sessionPending) return;   // nothing saved
 
-            var (present, missing) = TDPdf.Services.SessionState.SplitExisting(
-                _sessionContributed, System.IO.File.Exists, System.IO.Path.GetTempPath());
-            if (present.Count == 0)
+            var found = await TriageSessionAsync();
+            if (!_sessionPending) return;   // answered in Settings while the files were looked up
+            if (PresentationSource.FromVisual(this) is null) return;   // closed meanwhile; the session was left as it was
+            if (found.Present.Count == 0)
             {
-                ReportSessionSkipped(0, missing);
+                _sessionOwed = found.Unreachable;
+                _sessionPending = false;
+                ReportSessionSkipped(0, found.Gone, unreachable: found.Unreachable);
                 return;
             }
             if (mode == "Yes")
             {
-                await RestoreSessionAsync();
+                await RestoreSessionAsync(found);
                 return;
             }
-            _sessionPending = true;
-            ShowSessionRestoreBar(present.Count);
+            ShowSessionRestoreBar(found.Present.Count);
         }
 
         private void ShowSessionRestoreBar(int tabCount)

@@ -729,13 +729,18 @@ namespace TDPdf
 
                     // Only the first TDPdf window owns (and restores) the saved session; see SaveSession.
                     bool ownsSession = RegisterSessionWindow() && !isTearOffLaunch;
-                    if (ownsSession) ClaimSavedSession();
+                    if (ownsSession)
+                    {
+                        ClaimSavedSession();
+                        // From this moment until it is answered: closing the window while the launch file
+                        // is still loading, or asks for its password, must not replace the saved session.
+                        _sessionPending = _sessionContributed.Count > 0;
+                    }
                     if (_launch.Path is { } launchPath && System.IO.File.Exists(launchPath))
                     {
-                        await OpenRequestedPathAsync(launchPath);   // an explicitly-requested file wins over the saved session
-                        // The saved session is not offered and is left alone, so it is still there the
-                        // next time TDPdf starts without a file (HandleSessionOnClose skips it).
-                        _sessionPending = ownsSession && _sessionContributed.Count > 0;
+                        // An explicitly-requested file wins over the saved session, which is not offered and
+                        // is left alone (_sessionPending), so it is there the next time TDPdf starts without one.
+                        await OpenRequestedPathAsync(launchPath);
                     }
                     else if (ownsSession)
                         await OfferSessionRestoreAsync();   // otherwise bring last session's tabs back, or offer to
@@ -2216,6 +2221,13 @@ namespace TDPdf
         private static readonly string SessionWindowName = "Local\\TDPdf.Session.Window." + Environment.UserName;
         private static Mutex? s_sessionWindowHandle;
         private List<string> _sessionContributed = new();
+        /// <summary>
+        /// Files of the last session this window took on and has not brought back: the restore has not
+        /// got to them, or their drive or share does not answer. Saved again on close, so they are offered
+        /// next time. Emptied when the user says to forget the session.
+        /// </summary>
+        private List<string> _sessionOwed = new();
+        private bool _sessionRestoring;
 
         /// <summary>
         /// Registers this window as alive and returns true when no other TDPdf window is. The handle
@@ -2327,15 +2339,14 @@ namespace TDPdf
             WithSessionLock(() =>
             {
                 var (saved, savedActive) = ReadSavedSession();
-                var merged = TDPdf.Services.FilePathPolicy.MergeSession(saved, _sessionContributed, openFiles);
-                string? mine = TDPdf.Services.FilePathPolicy.Normalize(_ctx.OriginalPath);
-                string active =
-                    mine is not null && openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, mine)) ? mine
-                    : merged.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, savedActive)) ? savedActive
-                    : "";
-                _sessionContributed = TDPdf.Services.FilePathPolicy.NormalizeDistinct(openFiles);
+                var (merged, own, active) = TDPdf.Services.SessionState.Combine(
+                    saved, savedActive, _sessionContributed, openFiles, _sessionOwed, _ctx.OriginalPath, _sessionRestoring);
+                _sessionContributed = own;
+                // A file still owed keeps the page and zoom it was saved with: its tab, if it has one yet,
+                // has not been put back on them.
                 var mineStates = _tabs.Select(SnapshotTabState).OfType<TDPdf.Services.TabViewState>()
-                                .Where(t => openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path)));
+                                .Where(t => openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path))
+                                            && !_sessionOwed.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path)));
                 string states = TDPdf.Services.SessionState.Merge(ReadSavedViewStates(), merged, mineStates);
                 if (merged.SequenceEqual(saved, StringComparer.OrdinalIgnoreCase)
                     && string.Equals(active, savedActive, StringComparison.OrdinalIgnoreCase)
@@ -2363,56 +2374,82 @@ namespace TDPdf
         /// <summary>
         /// Reopens the documents saved from the previous session as tabs, each back on its page and
         /// zoom, then re-selects the tab that was active last time. Files that no longer exist are
-        /// skipped and named in the status line; a password-protected file asks for its password
-        /// like any other open (nothing is ever stored for it). Only the first TDPdf window ever
-        /// calls this, so several windows' tabs all come back into that one window.
+        /// skipped and named in the status line; files whose drive or share does not answer are kept for
+        /// the next launch; a password-protected file asks for its password like any other open (nothing
+        /// is ever stored for it). Only the first TDPdf window ever calls this, so several windows' tabs
+        /// all come back into that one window.
         /// </summary>
-        private async Task RestoreSessionAsync()
+        /// <param name="found">What <see cref="TriageSessionAsync"/> said, when the caller has just asked.</param>
+        private async Task RestoreSessionAsync(
+            (List<string> Present, List<string> Gone, List<string> Unreachable)? found = null)
         {
-            _sessionPending = false;
             HideSessionRestoreBar();
-            // The list ClaimSavedSession just read under the lock, rather than Settings.Default's
-            // startup copy. Working copies under %TEMP% are never reopened on their own.
-            var (files, missing) = TDPdf.Services.SessionState.SplitExisting(
-                _sessionContributed, System.IO.File.Exists, System.IO.Path.GetTempPath());
-            if (files.Count == 0)
-            {
-                if (missing.Count > 0) ReportSessionSkipped(0, missing);
-                return;
-            }
+            // _sessionPending stays set while the files are looked up, so closing now changes nothing.
+            var (files, gone, unreachable) = found ?? await TriageSessionAsync();
+            if (!_sessionPending) return;   // answered meanwhile: "Don't remember open documents" was ticked
 
-            var states = TDPdf.Services.SessionState.Parse(ReadSavedViewStates());
-            string active = ReadSavedSession().Active;
-            // Each tab comes back in the view it was saved in (#246).
+            // From here every file is owed until its tab is back on its page. Closing the window half-way
+            // saves the tabs that are open AND the ones still to come (SaveSession), and a file that
+            // cannot be reached stays owed until this window closes.
+            _sessionOwed = files.Concat(unreachable).ToList();
+            _sessionPending = false;
+            _sessionRestoring = true;
             int restored = 0;
             var failed = new List<string>();
-            foreach (var f in files)
+            try
             {
-                await OpenInTabAsync(f);
-                if (_ctx.Doc is null || !TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, f))
+                var states = TDPdf.Services.SessionState.Parse(ReadSavedViewStates());
+                string active = ReadSavedSession().Active;
+                // Each tab comes back in the view it was saved in (#246).
+                foreach (var f in files)
                 {
-                    failed.Add(f);   // not a PDF any more, damaged, or the password prompt was cancelled
-                    continue;
+                    await OpenInTabAsync(f);
+                    if (_ctx.Doc is null || !TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, f))
+                    {
+                        var again = await TriageAsync(new[] { f });
+                        if (again.Unreachable.Count > 0) { unreachable.Add(f); continue; }   // the connection went: still owed
+                        failed.Add(f);   // not a PDF any more, damaged, or the password prompt was cancelled
+                        SettleSessionFile(f);
+                        continue;
+                    }
+                    restored++;
+                    var state = TDPdf.Services.SessionState.For(states, f);
+                    await ApplyTabViewStateAsync(state, applyViewMode: true);
+                    SettleSessionFile(f);
                 }
-                restored++;
-                var state = TDPdf.Services.SessionState.For(states, f);
-                await ApplyTabViewStateAsync(state, applyViewMode: true);
-            }
 
-            if (!string.IsNullOrEmpty(active))
-            {
-                var target = _tabs.FirstOrDefault(t =>
-                    TDPdf.Services.FilePathPolicy.SamePath(t.OriginalPath, active));
-                if (target is not null)
+                if (!string.IsNullOrEmpty(active))
                 {
-                    ActivateContext(target);
-                    RebuildTabStrip();
+                    var target = _tabs.FirstOrDefault(t =>
+                        TDPdf.Services.FilePathPolicy.SamePath(t.OriginalPath, active));
+                    if (target is not null)
+                    {
+                        ActivateContext(target);
+                        RebuildTabStrip();
+                    }
                 }
             }
-            ReportSessionSkipped(restored, missing, failed);
+            finally { _sessionRestoring = false; }
+            ReportSessionSkipped(restored, gone, failed, unreachable);
         }
 
-        private void ReportSessionSkipped(int restored, List<string> missing, List<string>? failed = null)
+        /// <summary>The last session's file is back, or is given up: closing no longer has to keep it.</summary>
+        private void SettleSessionFile(string path) =>
+            _sessionOwed.RemoveAll(f => TDPdf.Services.FilePathPolicy.SamePath(f, path));
+
+        /// <summary>
+        /// Looks up the files of the claimed session: the list ClaimSavedSession read under the lock,
+        /// rather than Settings.Default's startup copy. Working copies under %TEMP% are never reopened.
+        /// </summary>
+        private Task<(List<string> Present, List<string> Gone, List<string> Unreachable)> TriageSessionAsync() =>
+            TriageAsync(_sessionContributed);
+
+        // Off the UI thread: an offline share can take many seconds to answer.
+        private static Task<(List<string> Present, List<string> Gone, List<string> Unreachable)> TriageAsync(IReadOnlyList<string> paths) =>
+            Task.Run(() => TDPdf.Services.SessionState.Triage(
+                paths, System.IO.File.Exists, System.IO.Directory.Exists, System.IO.Path.GetTempPath()));
+
+        private void ReportSessionSkipped(int restored, List<string> missing, List<string>? failed = null, List<string>? unreachable = null)
         {
             string opened = restored == 1 ? "Restored 1 tab" : $"Restored {restored} tabs";
             string Names(List<string> paths) => paths.Count <= 3
@@ -2421,6 +2458,7 @@ namespace TDPdf
             var notes = new List<string>();
             if (missing.Count > 0) notes.Add($"{Names(missing)} no longer exist{(missing.Count == 1 ? "s" : "")}");
             if (failed is { Count: > 0 }) notes.Add($"{Names(failed)} could not be opened");
+            if (unreachable is { Count: > 0 }) notes.Add($"{Names(unreachable)} cannot be reached now and will be offered again next time");
             if (notes.Count == 0) { SetStatus(opened); return; }
             SetStatusHeld($"{opened}; {string.Join("; ", notes)}", 12000);
         }
@@ -2624,7 +2662,7 @@ namespace TDPdf
                 TDPdf.Properties.Settings.Default.ReopenSession = forget ? "No"
                     : alwaysRestore.IsChecked == true ? "Yes" : "Ask";
                 alwaysRestore.IsEnabled = !forget;
-                if (forget) { _sessionPending = false; ClearSavedSession(); HideSessionRestoreBar(); }
+                if (forget) { _sessionPending = false; _sessionOwed.Clear(); ClearSavedSession(); HideSessionRestoreBar(); }
                 else { try { TDPdf.Properties.Settings.Default.Save(); } catch { } }
             }
             forgetSession.Checked += ForgetSessionChanged;
