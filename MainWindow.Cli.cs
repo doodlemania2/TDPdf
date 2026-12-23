@@ -671,6 +671,15 @@ namespace TDPdf
                 fixedDoc.Pages.Add(pc);
             }
 
+            // Two-sided comes from the printer's own defaults here; each copy starts on a fresh sheet.
+            if (PrintSheetPlan.NeedsBlankBack(fixedDoc.Pages.Count, copies,
+                    ticket.Duplexing is Duplexing.TwoSidedLongEdge or Duplexing.TwoSidedShortEdge))
+            {
+                var blank = new PageContent();
+                ((IAddChild)blank).AddChild(new FixedPage { Width = aw, Height = ah });
+                fixedDoc.Pages.Add(blank);
+            }
+
             pd.PrintDocument(fixedDoc.DocumentPaginator, "TDPdf");
             con.WriteLine($"Sent {selected.Count} pages x{copies} to \"{queue.FullName}\".");
             return 0;

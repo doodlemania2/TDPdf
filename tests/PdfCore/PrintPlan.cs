@@ -61,6 +61,33 @@ internal static class PrintPlan
         Check("snap: a clearly oversized image is not shrunk", PrintSheetPlan.SnapToArea(900, 720) == 900, "");
         Check("sheet count matches ceil(n/nUp)", PrintSheetPlan.Sheets(pages, 4, false).Count == 2, "");
 
+        // Two-sided copies: every copy has an even number of sides, so the next one starts a fresh sheet.
+        string Job(int[] sel, int nUp, bool reverse, int copies, bool twoSided) =>
+            J(PrintSheetPlan.ForJob(PrintSheetPlan.Sheets(sel, nUp, reverse), copies, twoSided));
+        Check("two-sided copies: an odd page count gets a blank back at the end",
+              Job([0, 1, 2], 1, false, 2, true) == "[0] [1] [2] []", Job([0, 1, 2], 1, false, 2, true));
+        Check("two-sided copies: one page each is one sheet each", Job([0], 1, false, 30, true) == "[0] []", "");
+        Check("two-sided copies: an even page count is sent as it is", Job([0, 1], 1, false, 5, true) == "[0] [1]", "");
+        Check("a single two-sided copy is sent as it is", Job([0, 1, 2], 1, false, 1, true) == "[0] [1] [2]", "");
+        Check("one-sided copies are sent as they are", Job([0, 1, 2], 1, false, 5, false) == "[0] [1] [2]", "");
+        Check("several pages a sheet: sides are counted, not pages (6 pages 2-up are 3 sides)",
+              Job([0, 1, 2, 3, 4, 5], 2, false, 2, true) == "[0,1] [2,3] [4,5] []", "");
+        Check("several pages a sheet: 5 pages 4-up are 2 sides, nothing to add", Job([0, 1, 2, 3, 4], 4, false, 2, true) == "[0,1,2,3] [4]", "");
+        Check("reverse order: the blank is still last, so the same pages stay back to back",
+              Job([0, 1, 2], 1, true, 2, true) == "[2] [1] [0] []", Job([0, 1, 2], 1, true, 2, true));
+        for (int n = 1; n <= 9; n++)
+            foreach (int up in new[] { 1, 2, 4 })
+            {
+                var one = PrintSheetPlan.Sheets(Enumerable.Range(0, n).ToArray(), up, false);
+                var job = PrintSheetPlan.ForJob(one, 3, true);
+                // Papers used by 3 copies run together equals 3 times the papers of one copy.
+                if ((job.Count * 3 + 1) / 2 != 3 * ((one.Count + 1) / 2) || job.Count % 2 != 0)
+                    Check($"3 two-sided copies of {n} pages at {up}-up use whole sheets", false, $"{job.Count} sides");
+            }
+        var untouched = PrintSheetPlan.Sheets(new[] { 0, 1, 2 }, 1, false);
+        PrintSheetPlan.ForJob(untouched, 2, true);
+        Check("the preview's own plan is not changed by the padding", untouched.Count == 3, "");
+
         // Scale: fit 0.5 (page bigger than sheet), actual 1.0.
         Check("fit mode uses the fit factor", PrintSheetPlan.Factor(PrintSheetPlan.ScaleFit, 0.5, 1.0, 100) == 0.5, "");
         Check("actual size is the page's real size", PrintSheetPlan.Factor(PrintSheetPlan.ScaleActual, 0.5, 1.0, 100) == 1.0, "");
@@ -88,6 +115,8 @@ internal static class PrintPlan
         string? path = FindRepoFile("Services/PrintPreviewWindow.cs");
         if (path is null) { Check("Services/PrintPreviewWindow.cs found for the scope pin", false, "not found"); return; }
         string src = File.ReadAllText(path);
+        Check("the print job pads two-sided copies", src.Contains("PrintSheetPlan.ForJob(sheets, copies,"), "");
+        Check("copies stay one number in the ticket", src.Contains("ticket.CopyCount       = copies;"), "");
         Check("no PrintTicketScope.DocumentScope anywhere", !src.Contains("PrintTicketScope.DocumentScope"), "");
         foreach (var call in new[] { "ConvertDevModeToPrintTicket(", "ConvertPrintTicketToDevMode(" })
         {
