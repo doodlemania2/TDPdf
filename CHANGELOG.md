@@ -6,6 +6,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 
 ## [Unreleased]
 
+Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's own code.
+
+### Security and privacy
+
+- Redacting part of a scanned picture inside a stamp or grouped drawing keeps the rest of the picture, and TDPdf asks before turning the page into an image. A stamp it cannot read is no longer removed without asking.
+- Search and Redact Matches find Hebrew and Arabic words however the PDF stores them, and bookmark titles are cleaned the same way.
+- Temporary copies are removed as soon as they are replaced, and the next time TDPdf starts after a crash.
+- Clearing recent files also clears the recent folders shown in open and save dialogs.
+- Another account on the same PC can no longer block an install or update for all users.
+
+### Added
+
+- Open a PDF at a page from the command line with `--page 5` or `file.pdf#page=5`.
+- Hold Shift while drawing a line to keep it level, upright or at 45 degrees.
+- Ctrl+comma opens Settings, where the Edit Paragraph question can be turned back on.
+- `--overwrite` for `--split`.
+
+### Changed
+
+- **Command line:** a command refuses to write over a file it is reading (exit code 2), and `--split` keeps existing files (exit code 1) unless `--overwrite` is given.
+- Pressing Enter no longer confirms a prompt that deletes, discards or overwrites something, and Esc closes every dialog.
+- Files made by splitting or extracting pages no longer show a digital signature from the original, which could not be valid for part of a file.
+
+### Fixed
+
+- Merging, splitting or duplicating pages with form fields keeps every field's own value, so typing in one copy no longer changes another.
+- Merge and the command line accept damaged PDFs that TDPdf can repair, leave the original unchanged, and refuse a file when part of its content cannot be recovered, naming the pages.
+- Page labels such as iii or A-4 stay with their pages when pages are inserted, deleted, moved, merged or extracted.
+- Adding a bookmark works in PDFs whose bookmark list is empty.
+- Text copied from rotated pages, sideways labels and Hebrew or Arabic lines comes out in reading order.
+- Hebrew typed into form fields prints, flattens and shows in other viewers the right way round.
+- The last session is no longer lost if TDPdf closes while restoring it or a network drive is offline, and opening a file during a restore no longer interrupts it.
+- Printed pages contain no transparency, which some printer drivers mishandle.
+- When several two-sided copies are printed, each copy starts on a new sheet.
+
 ## [3.0.1.0] - 2026-12-23
 
 Bug-fix release. Two of these bugs could damage a PDF when it was saved, so everyone should update.
