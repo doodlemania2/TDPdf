@@ -2845,10 +2845,11 @@ namespace TDPdf
         {
             SetStatus($"Merging {found.Count} dropped items…");
             string? tempPath;
+            var skipped = new List<string>();
             try
             {
                 // Build off the UI thread so the window stays responsive while it works.
-                tempPath = await Task.Run(() => BuildCombinedPdf(found));
+                tempPath = await Task.Run(() => BuildCombinedPdf(found, skipped));
             }
             catch (Exception ex)
             {
@@ -2866,8 +2867,17 @@ namespace TDPdf
             }
 
             await OpenInTabAsync(tempPath);
-            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count} item(s) into one PDF");
+            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count - skipped.Count} item(s) into one PDF");
             CleanupDirs(tempDirs);
+            if (skipped.Count > 0)
+            {
+                const int shown = 10;
+                string names = string.Join("\n", skipped.Take(shown).Select(System.IO.Path.GetFileName));
+                if (skipped.Count > shown) names += $"\nand {skipped.Count - shown} more";
+                TdpDialog.Show(this, "These files could not be read, so the combined PDF does not include them. "
+                    + $"A file may be damaged or protected with a password.\n\n{names}",
+                    "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         // Opens the given image(s) as a single unsaved imported-PDF tab (same UNSAVED flow as New:
@@ -2950,9 +2960,9 @@ namespace TDPdf
         }
 
         // Builds one PDF from a mix of PDFs (pages imported in order) and images (one page each).
-        // Unreadable / encrypted entries are skipped rather than aborting the whole merge. Returns
-        // a temp PDF path, or null if nothing could be read.
-        private static string? BuildCombinedPdf(List<string> files)
+        // Unreadable / encrypted entries are skipped rather than aborting the whole merge, and named in
+        // skipped so the caller can say so. Returns a temp PDF path, or null if nothing could be read.
+        private static string? BuildCombinedPdf(List<string> files, List<string> skipped)
         {
             using var outPdf = new PdfDocument();
             foreach (var f in files)
@@ -2964,11 +2974,11 @@ namespace TDPdf
                         using var src = PdfReader.Open(f, PdfDocumentOpenMode.Import);
                         for (int i = 0; i < src.PageCount; i++) outPdf.AddPage(src.Pages[i]);
                     }
-                    catch { /* skip an unreadable/encrypted PDF */ }
+                    catch { skipped.Add(f); }
                 }
                 else
                 {
-                    try { AddImagePagesFromFile(outPdf, f); } catch { /* skip an unreadable image */ }
+                    try { AddImagePagesFromFile(outPdf, f); } catch { skipped.Add(f); }
                 }
             }
 

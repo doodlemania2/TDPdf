@@ -174,7 +174,12 @@ namespace TDPdf
                 foreach (var a in restored) a.PageIndex = pageIdx;
                 _annotations[pageIdx] = restored;
                 ClearSelection();
-                RenderAllAnnotations(pageIdx);
+                // The canvas belongs to the page that is showing. A change on another page brings that
+                // page up, which draws its marks; drawing them here would put them on the wrong page.
+                if (pageIdx == PageList.SelectedIndex || pageIdx >= PageList.Items.Count)
+                    RenderAllAnnotations(pageIdx);
+                else
+                    PageList.SelectedIndex = pageIdx;
                 MarkDirty();
                 SetStatus(label == "undo" ? "Undid annotation change" : "Redid annotation change");
             }
@@ -219,15 +224,12 @@ namespace TDPdf
                     if (!entry.KeepMarks) ESignDropFieldsForLayoutChange(_ctx);
                     ClearFormState();
                     ClearMeasurement();
-                    _renderDims.Clear();
                     ClearSelection();
                     MarkDirty();
-                    RefreshPageList(ThumbRefresh.Stale);
+                    // Drops every cached page picture too: the pages kept showing the undone edit until
+                    // something else cleared the cache.
+                    ShowReloadedDocument(selectedIdx);
                     LoadOutlines();   // the reopened _doc has its own outline tree; rebuild the panel (#133)
-                    if (selectedIdx >= 0 && selectedIdx < PageList.Items.Count)
-                        PageList.SelectedIndex = selectedIdx;
-                    else if (PageList.Items.Count > 0)
-                        PageList.SelectedIndex = 0;
                     SetStatus(label == "undo" ? "Undid document change" : "Redid document change");
                 });
             }

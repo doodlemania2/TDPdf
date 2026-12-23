@@ -309,8 +309,12 @@ namespace TDPdf
         /// via the single-instance pipe. Brings the window forward and opens the
         /// file in a new tab.
         /// </summary>
-        /// <summary>A forwarded path that arrived before the window was wired up, replayed from Loaded.</summary>
-        private string? _pendingExternalPath;
+        /// <summary>
+        /// Forwarded paths that arrived before the window was wired up, replayed from Loaded. A list,
+        /// because opening several files from Explorer forwards one path per file while the first
+        /// process is still starting.
+        /// </summary>
+        private readonly List<string?> _pendingExternalPaths = new();
 
         public void OpenPathFromAnotherInstance(string? path)
         {
@@ -321,7 +325,7 @@ namespace TDPdf
             // it rather than dereferencing null and losing the file the user double-clicked.
             if (!_uiReady)
             {
-                _pendingExternalPath = path;
+                _pendingExternalPaths.Add(path);
                 return;
             }
 
@@ -364,10 +368,23 @@ namespace TDPdf
         /// <summary>Replays whatever arrived during startup. A no-op in the normal case.</summary>
         private void FlushPendingExternalOpen()
         {
-            if (_pendingExternalPath is null) return;
-            var path = _pendingExternalPath;
-            _pendingExternalPath = null;
-            OpenPathFromAnotherInstance(path);
+            if (_pendingExternalPaths.Count == 0) return;
+            var paths = _pendingExternalPaths.ToArray();
+            _pendingExternalPaths.Clear();
+            if (ReadOnlyGate.ProcessIsReadOnly)
+            {
+                foreach (var path in paths) OpenPathFromAnotherInstance(path);
+                return;
+            }
+            OpenPathFromAnotherInstance(null);   // brings the window forward
+            _ = OpenInTurnAsync();
+
+            async Task OpenInTurnAsync()
+            {
+                foreach (var path in paths)
+                    if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
+                        await OpenForwardedPathAsync(path);
+            }
         }
     }
 }
