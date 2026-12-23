@@ -1219,6 +1219,7 @@ namespace TDPdf
                 var map = TDPdf.Services.PageIndexRemap.ForDelete(doc.PageCount, indices);
                 foreach (var idx in indices.OrderByDescending(i => i))
                     doc.Pages.RemoveAt(idx);
+                TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
                 ApplyPageIndexMap(map);
                 // Land on the page that followed the deleted block, or the new last page when the
                 // block ran to the end (upstream a6035013), not back on page 1.
@@ -1255,6 +1256,7 @@ namespace TDPdf
                 // they are drawn — they just belong to a page one further along. Renumber them and
                 // keep them, rather than taking the default clear and losing unsaved work to a page
                 // added somewhere else in the document entirely.
+                TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
                 ApplyPageIndexMap(map);
                 SaveTempAndReload(keepAnnotations: true);
                 PageList.SelectedIndex = insertAfter + 1;
@@ -2962,7 +2964,9 @@ namespace TDPdf
                 }
                 else
                 {
+                    int first = outPdf.PageCount;
                     try { AddImagePagesFromFile(outPdf, f); } catch { skipped.Add(f); }
+                    PdfPageLabels.Append(outPdf, first, null);
                 }
             }
 

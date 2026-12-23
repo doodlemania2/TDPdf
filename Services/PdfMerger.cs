@@ -7,7 +7,8 @@ namespace TDPdf.Services
 {
     /// <summary>
     /// Builds the merged document for File > Merge Files: the chosen pages of the chosen files, in
-    /// order, with form fields, named-destination links and bookmarks carried across.
+    /// order, with form fields, page labels, named-destination links and
+    /// bookmarks carried across.
     /// </summary>
     /// <remarks>
     /// Bookmarks: each file's outline is appended under ONE top-level bookmark named after the file,
@@ -82,6 +83,8 @@ namespace TDPdf.Services
                     }
 
                     int offset = outPdf.PageCount;
+                    var labels = PdfPageLabels.Read(docs.Import);
+                    var taken = new List<PdfPageLabels.Label>();
                     foreach (int p in run.PageIndices)
                     {
                         if (p < 0 || p >= docs.Import.PageCount) continue;
@@ -90,7 +93,9 @@ namespace TDPdf.Services
                         finalIndex[new MergePage(source.Id, p)] = at;
                         if (!finalPagesOf.TryGetValue(source.Id, out var list)) finalPagesOf[source.Id] = list = new List<int>();
                         list.Add(at);
+                        if (labels is not null) taken.Add(labels[p]);
                     }
+                    PdfPageLabels.Append(outPdf, offset, labels is null ? null : taken);
 
                     // The widgets came across with their pages; register their fields (and the /DR
                     // fonts their appearances name) in the merged /AcroForm.

@@ -1167,8 +1167,13 @@ namespace TDPdf
                 // carries one encrypted or truncated file and the rest are still worth appending.
                 try
                 {
+                    int first = doc.PageCount;
                     if (IsPdfPath(f)) AppendPdfFileToDoc(doc, f);
-                    else              AddImagePagesFromFile(doc, f);
+                    else
+                    {
+                        AddImagePagesFromFile(doc, f);
+                        TDPdf.Services.PdfPageLabels.Append(doc, first, null);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1324,6 +1329,7 @@ namespace TDPdf
             // Persists, reloads, repaints and marks the document dirty. A reorder moves pages but
             // changes no page's geometry, so the annotations — renumbered with their pages — are
             // still valid where they are drawn, and are kept.
+            TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
             ApplyPageIndexMap(map);
             SaveTempAndReload(keepAnnotations: true);
 

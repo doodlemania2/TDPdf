@@ -248,7 +248,9 @@ namespace TDPdf
                 }
                 else
                 {
+                    int first = outPdf.PageCount;
                     AddImagePagesFromFile(outPdf, f);
+                    PdfPageLabels.Append(outPdf, first, null);
                 }
             }
 

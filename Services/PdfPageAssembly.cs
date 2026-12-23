@@ -6,7 +6,7 @@ namespace TDPdf.Services
     /// <summary>
     /// Takes pages of one PDF into another together with what the pages need from the document around
     /// them, which importing a page leaves behind: the registration of its form fields and their fonts,
-    /// and the targets of links that name a destination. Every merge, split and extract outside
+    /// its page label, and the targets of links that name a destination. Every merge, split and extract outside
     /// File > Merge Files (<see cref="PdfMerger"/>) goes through here.
     /// </summary>
     internal static class PdfPageAssembly
@@ -51,7 +51,14 @@ namespace TDPdf.Services
         internal static Appended Append(PdfDocument target, PdfDocument import, IEnumerable<int> pages)
         {
             int offset = target.PageCount;
-            foreach (int p in pages) target.AddPage(import.Pages[p]);
+            var labels = PdfPageLabels.Read(import);
+            var taken = new List<PdfPageLabels.Label>();
+            foreach (int p in pages)
+            {
+                target.AddPage(import.Pages[p]);
+                if (labels is not null) taken.Add(labels[p]);
+            }
+            PdfPageLabels.Append(target, offset, labels is null ? null : taken);
             var form = PdfFormMerge.AdoptImportedWidgets(target, offset, import);
             return new Appended(target.PageCount - offset, form.FieldsRenamed);
         }

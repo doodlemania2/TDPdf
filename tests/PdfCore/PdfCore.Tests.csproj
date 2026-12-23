@@ -159,6 +159,7 @@
     <Compile Include="..\..\Services\PdfFormText.cs" />
     <Compile Include="..\..\Services\PdfFormMerge.cs" />
     <Compile Include="..\..\Services\PdfPageAssembly.cs" />
+    <Compile Include="..\..\Services\PdfPageLabels.cs" />
     <Compile Include="..\..\Services\PdfSourceRepair.cs" />
     <Compile Include="..\..\Services\PdfFieldChrome.cs" />
     <Compile Include="..\..\Services\FormOcrPolicy.cs" />
