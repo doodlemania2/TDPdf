@@ -6,6 +6,7 @@ name: mutation
 # the harness (wrapped as one VSTest test in tests/PdfCoreStryker) decides whether each mutant is killed.
 # Config: stryker-config.json. Each shard's break (matrix below) is its measured score minus 5, from run 83 on
 # main (2026-12-21), and only rises. The three ContextMenuModel shards stay at 0 until their first run measures them.
+# Stryker refuses to start when a shard's break is above thresholds.low in the config, so keep low at or above every break.
 #
 # Weekly slot: Friday 01:17 UTC (quality-adoption.md: one property per slot), plus manual runs.
 # Runs on tdp-linux (doodlemanage / doodledeutsch). NEVER on m4, never on the k3s cluster.
@@ -50,9 +51,9 @@ jobs:
           - { shard: MergePlan,           mutate: '**/Services/MergePlan.cs',           break: '78' }
           - { shard: SpreadRows,          mutate: '**/Services/SpreadRows.cs',          break: '78' }
           - { shard: MarkArrange,         mutate: '**/Services/MarkArrange.cs',         break: '80' }
-          - { shard: ContextMenuModel-1,  mutate: '**/Services/ContextMenuModel.cs{1..165}',   break: '0' }
-          - { shard: ContextMenuModel-2,  mutate: '**/Services/ContextMenuModel.cs{166..330}', break: '0' }
-          - { shard: ContextMenuModel-3,  mutate: '**/Services/ContextMenuModel.cs{331..489}', break: '0' }
+          - { shard: ContextMenuModel-1,  mutate: 'Services/ContextMenuModel.cs', lines: '1-231', break: '0' }
+          - { shard: ContextMenuModel-2,  mutate: 'Services/ContextMenuModel.cs', lines: '232-374', break: '0' }
+          - { shard: ContextMenuModel-3,  mutate: 'Services/ContextMenuModel.cs', lines: '375-489', break: '0' }
           - { shard: MenuLayouts,         mutate: '**/Services/MenuLayouts.cs',         break: '74' }
           - { shard: WindowPlacementMath, mutate: '**/Services/WindowPlacementMath.cs', break: '62' }
           - { shard: ZoomAnchorMath,      mutate: '**/Services/ZoomAnchorMath.cs',      break: '73' }
@@ -95,6 +96,12 @@ jobs:
           echo "Stryker starts at $(date -u +%H:%M:%SZ); the job timer started earlier (checkout, baseline test and build use the first ~30 min)"
           IFS=',' read -r -a MUT <<< "${{ matrix.mutate }}"
           ARGS=()
+          # A shard with `lines` covers part of one file. Stryker's {a..b} counts characters, so convert.
+          if [ -n "${{ matrix.lines }}" ]; then
+            MUT=("$(cd "$GITHUB_WORKSPACE" && python3 -I scripts/ci/stryker_span.py "${{ matrix.mutate }}" "${{ matrix.lines }}")")
+            [ -n "${MUT[0]}" ] || { echo "::error::no span for ${{ matrix.shard }}"; exit 1; }
+          fi
+          echo "mutating: ${MUT[*]}"
           for m in "${MUT[@]}"; do ARGS+=(--mutate "$m"); done
           "$RUNNER_TEMP/tools/dotnet-stryker" --config-file "$GITHUB_WORKSPACE/stryker-config.json" "${ARGS[@]}" --break-at ${{ matrix.break }} --output "$RUNNER_TEMP/stryker"
 
