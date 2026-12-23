@@ -128,7 +128,9 @@ namespace PdfSharpCore.Pdf.Security
         {
             foreach (PdfReference iref in _document._irefTable.AllReferences)
             {
-                if (!ReferenceEquals(iref.Value, this))
+                // TDPdf: objects from an object stream came out in clear when the stream was decrypted.
+                // Running the cipher over them scrambled their strings, and the next save kept that.
+                if (!ReferenceEquals(iref.Value, this) && !iref.FromObjectStream)
                     EncryptObject(iref.Value);
             }
         }
@@ -217,7 +219,8 @@ namespace PdfSharpCore.Pdf.Security
                 PdfArray value3;
                 if ((value1 = item as PdfString) != null)
                 {
-                    stringEncryptor.CreateHashKey(array.ObjectID);
+                    // TDPdf: the key is the one EncryptObject set for the enclosing indirect object. An
+                    // array inside another object has no number, and keying by it scrambled its strings.
                     EncryptString(value1);
                 }
                 else if ((value2 = item as PdfDictionary) != null)
@@ -276,6 +279,9 @@ namespace PdfSharpCore.Pdf.Security
             streamEncryptor.InitEncryptionKey(inputPassword);
 
             stringEncryptor.ValidatePassword(inputPassword);
+            // TDPdf: checking an owner password also derives the file key from the user password it
+            // yields. The stream cipher needs that key too, or every stream comes out as garbage.
+            streamEncryptor.ValidatePassword(inputPassword);
 
             if (stringEncryptor.PasswordValid && stringEncryptor.HaveOwnerPermission)
                 return PasswordValidity.OwnerPassword;

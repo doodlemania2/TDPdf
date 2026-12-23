@@ -165,6 +165,12 @@ namespace PdfSharpCore.Pdf.Advanced
         /// </summary>
         internal int XrefRevision;
 
+        /// <summary>
+        /// TDPdf patch: the object was read out of an object stream. In a protected file that stream is
+        /// encrypted as a whole, so nothing inside it is encrypted again.
+        /// </summary>
+        internal bool FromObjectStream;
+
         //public bool InUse
         //{
         //  get {return inUse;}

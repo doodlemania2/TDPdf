@@ -1099,6 +1099,7 @@ namespace PdfSharpCore.Pdf.IO
             PdfObjectID objectID = new PdfObjectID(objectNumber);
             _lexer.Position = offset;
             PdfObject obj = ReadObject(null, objectID, false, true);
+            obj.Reference.FromObjectStream = true;
             return obj.Reference;
         }
 
