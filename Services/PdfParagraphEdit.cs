@@ -48,7 +48,7 @@ namespace TDPdf.Services
             }
 
             string workDir = Path.GetDirectoryName(destPath) ?? Path.GetTempPath();
-            string staged = Path.Combine(workDir, $"tdpdf_paragraph_{Guid.NewGuid():N}.pdf");
+            string staged = TempFilePolicy.NewPath("paragraph", workDir);
             try
             {
                 var engine = PdfiumInterop.ReplaceParagraph(srcPath, staged, request);

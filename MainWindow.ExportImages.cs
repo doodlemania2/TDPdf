@@ -162,6 +162,7 @@ namespace TDPdf
             // Restore first, rethrow second: the in-memory document must never be left burned,
             // even when the burned save is what failed.
             await RestoreDocumentAsync(doc, tempClean, CancellationToken.None);
+            if (saveError is not null) DropTempCopy(tempBurned);
             saveError?.Throw();
             return tempBurned;
         }

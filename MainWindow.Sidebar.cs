@@ -915,6 +915,12 @@ namespace TDPdf
                         catch { bitmaps = new BitmapSource?[batch.Count]; }   // unreadable now: placeholders, retried on re-show
                     }
                     if (token.IsCancellationRequested) break;
+                    if (bitmaps.Any(b => b is null) && ctx.CurrentFile is { } now && now != path)
+                    {
+                        // A save replaced the working copy, and deleted the old one, before it was read here.
+                        foreach (var it in batch) session.Pending.Add(it);
+                        continue;
+                    }
 
                     for (int i = 0; i < batch.Count; i++)
                     {

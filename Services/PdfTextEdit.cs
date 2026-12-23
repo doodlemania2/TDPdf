@@ -96,7 +96,7 @@ namespace TDPdf.Services
             }
 
             string workDir = Path.GetDirectoryName(destPath) ?? Path.GetTempPath();
-            string staged = Path.Combine(workDir, $"tdpdf_textedit_{Guid.NewGuid():N}.pdf");
+            string staged = TempFilePolicy.NewPath("textedit", workDir);
             try
             {
                 var engine = PdfiumInterop.ReplaceText(srcPath, staged, edits);

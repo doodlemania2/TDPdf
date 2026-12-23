@@ -14,10 +14,17 @@ namespace TDPdf.Services
     /// </remarks>
     internal static class TempFilePolicy
     {
-        /// <summary><c>tdpdf_&lt;tag&gt;_&lt;32 hex&gt;.pdf</c> — the only names TDPdf ever writes here.</summary>
+        /// <summary>
+        /// <c>tdpdf_&lt;tag&gt;_&lt;32 hex&gt;.pdf</c> — the only names TDPdf ever writes here. The digits
+        /// name the process that wrote the file; see <see cref="TempFileOwner"/>. Up to 3.0.1.0 a crop
+        /// added <c>.crop-&lt;32 hex&gt;</c>, and nothing ever deleted those.
+        /// </summary>
         private static readonly Regex s_name = new(
-            @"^tdpdf_[a-z][a-z_]*_[0-9a-f]{32}\.pdf$",
+            @"^tdpdf_[a-z][a-z_]*_([0-9a-f]{32})(\.crop-[0-9a-f]{32})*\.pdf$",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        // The two ages below are only for a file whose name does not say who wrote it (an older TDPdf's,
+        // or one handed to another window) or whose writer cannot be looked up.
 
         /// <summary>No other TDPdf is running: anything this old and unlocked is somebody's leftover.</summary>
         internal static readonly TimeSpan AloneMinAge = TimeSpan.FromHours(1);
@@ -30,11 +37,27 @@ namespace TDPdf.Services
         internal static readonly TimeSpan OthersRunningMinAge = TimeSpan.FromDays(7);
 
         /// <summary>A fresh working-file path in the temp folder.</summary>
-        internal static string NewPath(string tag, string? directory = null)
+        internal static string NewPath(string tag, string? directory = null) =>
+            PathFor(tag, directory, TempFileOwner.NewId());
+
+        /// <summary>
+        /// Copies a working file for another TDPdf window to open. The copy's name claims no process: this
+        /// one may close long before the window that receives it, and the sweep must not take a file
+        /// from a running window because the TDPdf that wrote it has gone.
+        /// </summary>
+        internal static string CopyForAnotherWindow(string path, string? directory = null)
+        {
+            string copy = PathFor("handed", directory, Guid.NewGuid().ToString("N"));
+            File.Copy(path, copy);
+            File.SetLastWriteTimeUtc(copy, DateTime.UtcNow);   // a copy keeps the old time, and the sweep goes by age here
+            return copy;
+        }
+
+        private static string PathFor(string tag, string? directory, string id)
         {
             string clean = Regex.Replace((tag ?? "").ToLowerInvariant(), "[^a-z_]", "_").Trim('_');
             if (clean.Length == 0) clean = "temp";
-            return Path.Combine(directory ?? Path.GetTempPath(), $"tdpdf_{clean}_{Guid.NewGuid():N}.pdf");
+            return Path.Combine(directory ?? Path.GetTempPath(), $"tdpdf_{clean}_{id}.pdf");
         }
 
         /// <summary>True for a file TDPdf wrote into the temp folder (by name and by location).</summary>
@@ -71,10 +94,21 @@ namespace TDPdf.Services
             return nowUtc - lastActivityUtc >= min;
         }
 
-        /// <summary>Whether a leftover file is old enough to delete.</summary>
-        internal static bool ShouldSweep(string fileName, DateTime lastWriteUtc, DateTime nowUtc, bool otherInstanceRunning)
+        /// <summary>
+        /// Whether a leftover file may be deleted: at once when the TDPdf that wrote it has gone, never while
+        /// it is running, and by age when that is not known.
+        /// </summary>
+        /// <param name="ownerState">Test seam for <see cref="TempFileOwner.StateOf"/>.</param>
+        internal static bool ShouldSweep(string fileName, DateTime lastWriteUtc, DateTime nowUtc, bool otherInstanceRunning,
+                                         Func<string, TempOwnerState>? ownerState = null)
         {
-            if (!s_name.IsMatch(fileName)) return false;
+            var match = s_name.Match(fileName);
+            if (!match.Success) return false;
+            switch ((ownerState ?? TempFileOwner.StateOf)(match.Groups[1].Value))
+            {
+                case TempOwnerState.Running: return false;
+                case TempOwnerState.Gone: return true;
+            }
             TimeSpan min = otherInstanceRunning ? OthersRunningMinAge : AloneMinAge;
             return nowUtc - lastWriteUtc >= min;
         }
@@ -84,7 +118,7 @@ namespace TDPdf.Services
         /// process has open is left alone. Never throws. Returns how many files were removed.
         /// </summary>
         internal static int Sweep(string directory, DateTime nowUtc, bool otherInstanceRunning,
-                                  Func<string, bool>? isLocked = null)
+                                  Func<string, bool>? isLocked = null, Func<string, TempOwnerState>? ownerState = null)
         {
             int removed = 0;
             try
@@ -95,7 +129,7 @@ namespace TDPdf.Services
                     {
                         var info = new FileInfo(file);
                         if (info.LinkTarget is not null) continue;   // never follow a link planted in %TEMP%
-                        if (!ShouldSweep(info.Name, info.LastWriteTimeUtc, nowUtc, otherInstanceRunning)) continue;
+                        if (!ShouldSweep(info.Name, info.LastWriteTimeUtc, nowUtc, otherInstanceRunning, ownerState)) continue;
                         if ((isLocked ?? IsLocked)(file)) continue;
                         File.Delete(file);
                         removed++;
@@ -178,6 +212,10 @@ namespace TDPdf.Services
         private readonly HashSet<string> _paths = new(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+        // Superseded files that could not be deleted yet (a page render still had them open).
+        private readonly HashSet<string> _retired = new(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
         internal int Count => _paths.Count;
 
         internal bool Contains(string path) => _paths.Contains(path);
@@ -185,13 +223,30 @@ namespace TDPdf.Services
         /// <summary>Starts owning <paramref name="path"/>. Null and empty are ignored.</summary>
         internal void Track(string? path)
         {
-            if (!string.IsNullOrEmpty(path)) _paths.Add(path);
+            if (string.IsNullOrEmpty(path)) return;
+            _paths.Add(path);
+            _retired.Remove(path);
+        }
+
+        /// <summary>
+        /// Deletes an owned file the tab has stopped using, along with any earlier one that was still open
+        /// when it was retired. One that still cannot be deleted stays owned and is tried again next time.
+        /// </summary>
+        /// <param name="delete">Test seam for <see cref="TempFilePolicy.TryDelete"/>.</param>
+        internal void Retire(string? path, Func<string, bool>? delete = null)
+        {
+            if (string.IsNullOrEmpty(path) || !_paths.Contains(path)) return;
+            _retired.Add(path);
+            foreach (string p in new List<string>(_retired))
+                if ((delete ?? TempFilePolicy.TryDelete)(p) || !File.Exists(p)) Release(p);
         }
 
         /// <summary>Stops owning <paramref name="path"/> without deleting it.</summary>
         internal void Release(string? path)
         {
-            if (!string.IsNullOrEmpty(path)) _paths.Remove(path);
+            if (string.IsNullOrEmpty(path)) return;
+            _paths.Remove(path);
+            _retired.Remove(path);
         }
 
         /// <summary>
@@ -205,12 +260,12 @@ namespace TDPdf.Services
             {
                 if (keep is not null && string.Equals(p, keep, StringComparison.OrdinalIgnoreCase))
                 {
-                    _paths.Remove(p);   // ownership moves with the file
+                    Release(p);   // ownership moves with the file
                     continue;
                 }
                 if (TempFilePolicy.TryDelete(p) || !File.Exists(p))
                 {
-                    _paths.Remove(p);
+                    Release(p);
                     removed++;
                 }
             }

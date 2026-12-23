@@ -94,14 +94,14 @@ namespace TDPdf.Services
         {
             var result = new Result();
             string workDir = Path.GetDirectoryName(destPath) ?? Path.GetTempPath();
-            string stripped = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
-            string scrubbed = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
+            string stripped = TempFilePolicy.NewPath("redact", workDir);
+            string scrubbed = TempFilePolicy.NewPath("redact", workDir);
 
-            string rasterized = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
-            string annotated = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
-            string residue = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
-            string attached = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
-            string pruned = Path.Combine(workDir, $"tdpdf_redact_{Guid.NewGuid():N}.pdf");
+            string rasterized = TempFilePolicy.NewPath("redact", workDir);
+            string annotated = TempFilePolicy.NewPath("redact", workDir);
+            string residue = TempFilePolicy.NewPath("redact", workDir);
+            string attached = TempFilePolicy.NewPath("redact", workDir);
+            string pruned = TempFilePolicy.NewPath("redact", workDir);
 
             try
             {

@@ -176,6 +176,7 @@
     <Compile Include="..\..\Services\DllSearchPaths.cs" />
     <Compile Include="..\..\Services\SystemTool.cs" />
     <Compile Include="..\..\Services\TempFiles.cs" />
+    <Compile Include="..\..\Services\TempFileOwner.cs" />
     <Compile Include="..\..\Models\Annotations.cs" />
     <Compile Include="..\..\Services\AnnotationBaker.cs" />
     <Compile Include="..\..\Services\StampLibrary.cs" />

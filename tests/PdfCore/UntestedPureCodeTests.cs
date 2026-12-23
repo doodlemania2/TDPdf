@@ -94,6 +94,8 @@ internal static class UntestedPureCodeTests
         }
         Check("crop: the source is not modified and the copy is a new file",
               one != src && File.Exists(one) && File.Exists(src), one);
+        Check("crop: the copy is a working file in the temp folder, not left beside the user's document",
+              TempFilePolicy.IsOurs(one) && Directory.GetFiles(tmp, "crop-src.crop-*").Length == 0, one);
 
         string all = CropDocument.Apply(src, 0, crop, applyToAllPages: true);
         using (var d = PdfReader.Open(all, PdfDocumentOpenMode.ReadOnly))
@@ -121,6 +123,7 @@ internal static class UntestedPureCodeTests
               Throws<ArgumentOutOfRangeException>(() => CropDocument.Apply(src, 5, crop, false)), "");
         Check("crop: a missing file is refused",
               Throws<FileNotFoundException>(() => CropDocument.Apply(Path.Combine(tmp, "nope.pdf"), 0, crop, false)), "");
+        foreach (var f in new[] { one, all, clamped }) TempFilePolicy.TryDelete(f);
     }
 
     private static void FontLookup(Action<string, bool, string> Check)

@@ -54,8 +54,7 @@ namespace TDPdf.Services
         internal static Result Apply(string srcPath, string destPath, Request request)
         {
             var result = new Result();
-            string stripped = Path.Combine(Path.GetDirectoryName(destPath) ?? Path.GetTempPath(),
-                $"tdpdf_region_{Guid.NewGuid():N}.pdf");
+            string stripped = TempFilePolicy.NewPath("region", Path.GetDirectoryName(destPath) ?? Path.GetTempPath());
             try
             {
                 // 1. Geometry, from the page's own boxes and /Rotate.

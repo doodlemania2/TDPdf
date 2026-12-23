@@ -7292,16 +7292,17 @@ namespace TDPdf
         /// or pages since deleted. Undo keeps its own bytes in memory, so nothing needs the file.
         /// Only files <see cref="TDPdf.Services.TempFileSet"/> owns are touched: the user's own file
         /// is never owned, so it can never be deleted here. A file that cannot be deleted yet (still
-        /// open) stays owned and is removed when the tab closes.
+        /// open) stays owned and goes with the next one retired, or when the tab closes.
         /// </summary>
         private void RetireWorkingCopy(string? superseded)
         {
             if (string.IsNullOrEmpty(superseded)) return;
             if (string.Equals(superseded, _currentFile, StringComparison.OrdinalIgnoreCase)) return;
             if (_heldWorkingFiles.Contains(superseded)) return;
-            if (!TDPdf.Services.TempFilePolicy.IsOurs(superseded) || !_ctx.TempFiles.Contains(superseded)) return;
-            if (TDPdf.Services.TempFilePolicy.TryDelete(superseded) || !System.IO.File.Exists(superseded))
-                _ctx.TempFiles.Release(superseded);
+            // A tab handed over from another window can have one of these files as the document itself.
+            if (TDPdf.Services.FilePathPolicy.SamePath(superseded, _ctx.OriginalPath)) return;
+            if (!TDPdf.Services.TempFilePolicy.IsOurs(superseded)) return;
+            _ctx.TempFiles.Retire(superseded);
         }
 
         /// <summary>

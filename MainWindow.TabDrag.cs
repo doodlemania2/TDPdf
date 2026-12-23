@@ -81,7 +81,7 @@ namespace TDPdf
             if (!ctx.IsDirty)
             {
                 string? clean = ctx.OriginalPath ?? ctx.CurrentFile;
-                if (clean is not null && File.Exists(clean)) return clean;
+                if (clean is not null && File.Exists(clean)) return HandOverPath(ctx, clean);
             }
             if (ctx.OriginalPath is null)
             {
@@ -110,7 +110,29 @@ namespace TDPdf
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "SaveFailed" });
                 return null;
             }
-            return ctx.OriginalPath;
+            return ctx.OriginalPath is { } saved ? HandOverPath(ctx, saved) : null;
+        }
+
+        /// <summary>
+        /// The path to give another window for <paramref name="path"/>. The user's own file is given as it
+        /// is. A working copy (a converted book, a new document) is copied under a name that is not tied
+        /// to this process, because the other window goes on using it after this one has closed. This tab
+        /// owns the copy until it is removed with <c>keepFile</c>, so a failed move leaves nothing behind.
+        /// </summary>
+        private string? HandOverPath(DocumentContext ctx, string path)
+        {
+            if (!TempFilePolicy.IsOurs(path)) return path;
+            try
+            {
+                string copy = TempFilePolicy.CopyForAnotherWindow(path);
+                ctx.TempFiles.Track(copy);
+                return copy;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                SetStatus($"Could not move \"{ctx.DisplayName}\" to another window: {ex.Message}");
+                return null;
+            }
         }
 
         private async Task TransferTabToWindowAsync(DocumentContext ctx, int destPid)

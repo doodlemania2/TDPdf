@@ -153,11 +153,11 @@ namespace TDPdf
                 assignedDocument = true;
                 _currentFile = result.WorkingPath;
                 // Same reason as the identity block below: a crop reload's DisplayPath is the
-                // "<name>.crop-<guid>.pdf" working file, which must not become the tab's name.
+                // "tdpdf_crop_<digits>.pdf" working file, which must not become the tab's name.
                 if (!internalReload) SetDisplayName(System.IO.Path.GetFileName(result.DisplayPath));
                 // A genuinely different document in this tab starts from the depth default again — the
                 // sticky OUTLINES expansion belongs to the file that was open, not to the tab. An
-                // internal reload (crop's "<name>.crop-<guid>.pdf") is the SAME document, so it keeps
+                // internal reload (crop's "tdpdf_crop_<digits>.pdf") is the SAME document, so it keeps
                 // its state, as do SaveTempAndReload and the reopen-after-save, which never come here.
                 if (!internalReload) { _ctx.OutlineExpanded.Clear(); _ctx.OutlineExpandSeen = false; }
                 // Electronic Signature: a different document drops the whole send (its recipients were
@@ -2338,16 +2338,16 @@ namespace TDPdf
                 // never start from an already-stripped document).
                 var tempPristine = NewTempPath("pristine");
                 await _pdfDocumentService.SaveAsync(() => doc.Save(tempPristine), CancellationToken.None);
+                string? sourcePath = null;
                 try
                 {
                     PdfSaveNormalizer.Normalize(doc);   // strip dangling /Outlines, zero-size /CropBox, dead signatures
                     var pageSizes = GetPageSizes(doc);
-                    string sourcePath;
                     bool hasAnnotations = _annotations.Values.Any(list => list.Count > 0) || HasPendingFormValues;
                     if (hasAnnotations)
                     {
                         var tempClean = NewTempPath("clean");
-                        var tempBurned = NewTempPath("burned");
+                        var tempBurned = sourcePath = NewTempPath("burned");
                         await _pdfDocumentService.SaveAsync(() => doc.Save(tempClean), CancellationToken.None);
                         DrawAnnotationsOnDocument();
                         ExceptionDispatchInfo? saveError = null;
@@ -2362,13 +2362,11 @@ namespace TDPdf
 
                         doc = await RestoreDocumentAsync(doc, tempClean, CancellationToken.None);
                         saveError?.Throw();
-                        sourcePath = tempBurned;
                     }
                     else
                     {
-                        var temp = NewTempPath("src");
+                        var temp = sourcePath = NewTempPath("src");
                         await _pdfDocumentService.SaveAsync(() => doc.Save(temp), CancellationToken.None);
-                        sourcePath = temp;
                     }
 
                     await _pdfDocumentService.SaveFlattenedAsync(sourcePath, targetFile, pageSizes, ct,
@@ -2376,6 +2374,7 @@ namespace TDPdf
                 }
                 finally
                 {
+                    DropTempCopy(sourcePath);
                     await RestoreDocumentAsync(_doc!, tempPristine, CancellationToken.None);
                 }
             }
@@ -2470,10 +2469,22 @@ namespace TDPdf
         private async Task<PdfDocument> RestoreDocumentAsync(PdfDocument currentDoc, string cleanPath, CancellationToken cancellationToken)
         {
             var restoredDoc = await _pdfDocumentService.OpenPdfSharpAsync(cleanPath, PdfDocumentOpenMode.Modify, cancellationToken);
+            string? superseded = _currentFile;
             currentDoc.Close();
             _doc = restoredDoc;
             _currentFile = cleanPath;
+            // Every save with marks or typed form values comes through here, so without this each one left
+            // the copy before it in %TEMP% until the tab closed, with text that was redacted since.
+            RetireWorkingCopy(superseded);
+            // Pages of the continuous strip that were being drawn from the old copy are drawn from this one.
+            if (IsContinuousFamily) MaintainContinuousWindow();
             return restoredDoc;
+        }
+
+        /// <summary>Deletes a one-off copy this tab made for a save or an export, once it has been read.</summary>
+        private void DropTempCopy(string? path)
+        {
+            if (!string.Equals(path, _currentFile, StringComparison.OrdinalIgnoreCase)) _ctx.TempFiles.Retire(path);
         }
 
         // #106: Runs a save operation and, if it fails with a recoverable PdfSharpCore parse/serialize
@@ -2511,12 +2522,13 @@ namespace TDPdf
                 var fixedPath = NewTempPath("fixed");
                 bool ok = await System.Threading.Tasks.Task.Run(
                     () => TDPdf.Services.PdfiumInterop.TryPdfiumRepair(current!, fixedPath));
-                if (!ok) return false;
+                if (!ok) { DropTempCopy(fixedPath); return false; }
                 var repaired = await _pdfDocumentService.OpenPdfSharpAsync(
                     fixedPath, PdfDocumentOpenMode.Modify, CancellationToken.None);
                 _doc?.Close();
                 _doc = repaired;
                 _currentFile = fixedPath;
+                RetireWorkingCopy(current);
                 return true;
             }
             catch { return false; }
@@ -2677,6 +2689,7 @@ namespace TDPdf
 
             // Retires the pre-print working copy too, which used to stay in %TEMP% until the tab closed.
             AdoptWorkingFile(reopenedPath, reopened);
+            if (reopenedPath != path) DropTempCopy(path);   // PDFium had to repair it, and the repaired copy is in use
         }
 
         // ============================================================

@@ -910,11 +910,13 @@ namespace TDPdf
                 _doc = null;
 
                 string croppedPath = await Task.Run(() => CropService.Apply(sourcePath, pageIdx, cropRect, applyToAll), cancellationToken);
+                _ctx.TempFiles.Track(croppedPath);
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = await OpenFileCoreAsync(croppedPath, null, cancellationToken);
                 // Same document, reloaded from the crop working file — keep the tab's name, save
                 // target, untitled/protected state and recents entry pointing at the user's file.
                 await FinishOpenFileAsync(result, cancellationToken, internalReload: true);
+                RetireWorkingCopy(sourcePath);
                 if (selectedIdx >= 0 && selectedIdx < PageList.Items.Count)
                     PageList.SelectedIndex = selectedIdx;
                 else if (PageList.Items.Count > 0)
