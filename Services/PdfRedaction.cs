@@ -185,6 +185,7 @@ namespace TDPdf.Services
                 string? drawFrom = null;
                 if (picturePages.Any(raster.Contains))
                 {
+                    // Its count is not the one to report: the stamps it keeps are gone from the document.
                     if (!TryRemoveAnnotations(stripped, picture, request.RectsByPage,
                             out int removedBesidePictures, out annotError, keepPicturesOn: raster))
                     {
@@ -192,7 +193,6 @@ namespace TDPdf.Services
                         return result;
                     }
                     drawFrom = removedBesidePictures > 0 ? picture : stripped;
-                    result.AnnotationsRemoved = removedBesidePictures;
                 }
 
                 // 3b. Attached files. An embedded file, an /AF entry or a file-attachment annotation is

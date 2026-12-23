@@ -268,28 +268,49 @@ namespace TDPdf.Services
         /// </remarks>
         private static List<(int Angle, List<PlacedWord> Words)> WordsByDirection(UglyToad.PdfPig.Content.Page page)
         {
-            const int alike = 3;
-            var groups = new List<(int Angle, List<UglyToad.PdfPig.Content.Letter> Letters)>();
-            foreach (var letter in page.Letters)
-            {
-                if (string.IsNullOrWhiteSpace(letter.Value)) continue;
-                int angle = TextAngle.Of(letter);
-                if (groups.FindIndex(g => g.Angle == angle || angle % 90 != 0 && g.Angle % 90 != 0
-                        && Math.Abs(g.Angle - angle) <= alike) is >= 0 and int at) groups[at].Letters.Add(letter);
-                else groups.Add((angle, new List<UglyToad.PdfPig.Content.Letter> { letter }));
-            }
+            var groups = LettersByDirection(page.Letters);
             if (groups.All(g => g.Angle == 0 && !Leans(g.Letters)))
                 return new() { (0, page.GetWords().Select(w => new PlacedWord(w, 0)).ToList()) };
 
             return groups.OrderByDescending(g => g.Letters.Count).ThenBy(g => g.Angle).Select(g =>
             {
-                // The spaces go in too: they are what separates words set without a gap.
-                var letters = page.Letters.Where(l => string.IsNullOrWhiteSpace(l.Value)
-                    ? TextAngle.Of(l) == g.Angle : g.Letters.Contains(l)).ToList();
                 IWordExtractor extractor = g.Angle == 0 && !Leans(g.Letters) ? DefaultWordExtractor.Instance : NearestNeighbourWordExtractor.Instance;
-                return (g.Angle, extractor.GetWords(letters)
+                return (g.Angle, extractor.GetWords(g.WithSpaces)
                     .Where(w => !string.IsNullOrWhiteSpace(w.Text)).Select(w => new PlacedWord(w, g.Angle)).ToList());
             }).ToList();
+        }
+
+        /// <summary>
+        /// A page's letters by the direction they are read in, in the page's order: once without the
+        /// spaces, and once with them, because they are what separates words set without a gap.
+        /// </summary>
+        internal static List<(int Angle, List<UglyToad.PdfPig.Content.Letter> Letters, List<UglyToad.PdfPig.Content.Letter> WithSpaces)>
+            LettersByDirection(IReadOnlyList<UglyToad.PdfPig.Content.Letter> all)
+        {
+            const int alike = 3;
+            var groups = new List<(int Angle, List<UglyToad.PdfPig.Content.Letter> Letters, List<UglyToad.PdfPig.Content.Letter> WithSpaces)>();
+            var groupOf = new int[all.Count];
+            for (int i = 0; i < all.Count; i++)
+            {
+                groupOf[i] = -1;
+                if (string.IsNullOrWhiteSpace(all[i].Value)) continue;
+                int angle = TextAngle.Of(all[i]);
+                int at = groups.FindIndex(g => g.Angle == angle || angle % 90 != 0 && g.Angle % 90 != 0 && Math.Abs(g.Angle - angle) <= alike);
+                if (at < 0) { at = groups.Count; groups.Add((angle, new(), new())); }
+                groups[at].Letters.Add(all[i]);
+                groupOf[i] = at;
+            }
+            for (int i = 0; i < all.Count; i++)
+            {
+                int at = groupOf[i];
+                if (at < 0)
+                {
+                    int angle = TextAngle.Of(all[i]);
+                    at = groups.FindIndex(g => g.Angle == angle);
+                }
+                if (at >= 0) groups[at].WithSpaces.Add(all[i]);
+            }
+            return groups;
         }
 
         /// <summary>True when most of the letters climb or fall along their line, as on a scan fed in crooked: too much for the row-by-row extractor.</summary>

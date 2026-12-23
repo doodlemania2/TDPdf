@@ -25,7 +25,23 @@ internal static class TurnedText
         string mixed = Path.Combine(tmp, "turned-mixed.pdf");
         new PlacedText().Line("Figure 7", 60, 300, angle: 90).Line(One, 100, 600).Line(Two, 100, 580).Save(mixed);
         string all = Copy(mixed);
+        ManyLetters(Check, mixed);
         Check("a label up the side of the page comes after the text, whole", all == $"{One}\n{Two}\nFigure 7", all.Replace("\n", " | "));
+    }
+
+    /// <summary>Sorting letters by direction must not look through the page again for each of them.</summary>
+    private static void ManyLetters(Action<string, bool, string> Check, string path)
+    {
+        using var pig = UglyToad.PdfPig.PdfDocument.Open(path);
+        var few = pig.GetPage(1).Letters;
+        // Copies, each an object of its own, as on a page that really has this many.
+        var copy = typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var many = Enumerable.Range(0, 400_000).Select(i => (UglyToad.PdfPig.Content.Letter)copy.Invoke(few[i % few.Count], null)!).ToList();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var groups = TextRunService.LettersByDirection(many);
+        double seconds = clock.Elapsed.TotalSeconds;
+        Check("400,000 letters are sorted by direction in one pass, none lost",
+              groups.Count == 2 && groups.Sum(g => g.WithSpaces.Count) == many.Count && seconds < 15, $"{groups.Count} directions, {seconds:F1} s");
     }
 
     /// <summary>The two lines at an angle, the second below the first in their own frame.</summary>

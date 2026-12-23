@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.RegularExpressions;
 using PdfSharpCore.Pdf;
 using PdfSharpCore.Pdf.IO;
 
@@ -74,16 +72,44 @@ namespace TDPdf.Services
                     Resolve(res.Elements["/XObject"]) is PdfDictionary xo &&
                     xo.Elements.Keys.ToList().Any(k => DrawsImage(Resolve(xo.Elements[k]), seen, depth + 1)))
                     return true;
-                return HasInlineImage(d.Stream.UnfilteredValue);
+                return !TryReadContent(d, out byte[] content) || HasInlineImage(content);
             }
             catch { return true; }
         }
 
         /// <summary>
-        /// A BI operator with its ID after it, as whole tokens. Text that merely contains both is
+        /// The drawing instructions of a stream, or false when they cannot be read: the PDF library
+        /// does not know every filter, and hands back a message or the packed bytes instead of failing.
+        /// </summary>
+        private static bool TryReadContent(PdfDictionary d, out byte[] content)
+        {
+            content = Array.Empty<byte>();
+            int packed = d.Stream.Value?.Length ?? 0;
+            if (d.Elements["/Filter"] is PdfArray filters && d.Elements["/DecodeParms"] is PdfArray parms
+                && filters.Elements.Count != parms.Elements.Count) return false;
+            if (!d.Stream.TryUnfilter()) return false;   // the document is only read here, never saved
+            content = d.Stream.Value ?? content;
+            return content.Length > 0 || packed == 0;
+        }
+
+        /// <summary>
+        /// A BI operator with an ID after it, as whole tokens. Text that merely contains both is
         /// taken for an image too, which only costs the question.
         /// </summary>
-        private static bool HasInlineImage(byte[] content) =>
-            Regex.IsMatch(Encoding.Latin1.GetString(content), @"(^|[\s\0])BI[\s\0/].*?[\s\0]ID[\s\0]", RegexOptions.Singleline);
+        /// <remarks>One pass: a file can hold any number of BI with no ID to end them.</remarks>
+        private static bool HasInlineImage(byte[] content)
+        {
+            static bool Space(byte b) => b is 0 or 0x85 or 0xA0 || b is >= 9 and <= 13 or (byte)' ';
+            bool begun = false;
+            for (int i = 0; i + 2 < content.Length; i++)
+            {
+                byte before = i == 0 ? (byte)' ' : content[i - 1], after = content[i + 2];
+                if (!begun)
+                    begun = content[i] == 'B' && content[i + 1] == 'I'
+                        && (Space(before) || before is (byte)')' or (byte)'>' or (byte)']') && (Space(after) || after is (byte)'/' or (byte)'%');
+                else if (content[i] == 'I' && content[i + 1] == 'D' && Space(before) && Space(after)) return true;
+            }
+            return false;
+        }
     }
 }

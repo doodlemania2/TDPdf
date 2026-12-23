@@ -166,7 +166,7 @@ internal static class RedactNested
             Check("stamp: the stamp itself, and its note, are not in the file",
                   !System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(dest)).Contains("STAMPNOTE")
                   && PdfRedaction.FindSurvivingAnnotations(dest, mark).Count == 0, "");
-            Check("stamp: it is not counted as removed, because it is still on show", res.AnnotationsRemoved == 0, $"{res.AnnotationsRemoved}");
+            Check("stamp: it is counted as removed, because the document no longer has it", res.AnnotationsRemoved == 1, $"{res.AnnotationsRemoved}");
             using var d = PdfSharpCore.Pdf.IO.PdfReader.Open(dest, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.Import);
             Check("stamp: the original picture is not in the file, only the page image",
                   Streams.Images(dest).Count == 1, $"{Streams.Images(dest).Count} images");
@@ -179,5 +179,34 @@ internal static class RedactNested
         Check("stamp: a hidden one is removed without asking", res.Ok && res.AnnotationsRemoved == 1, res.Error ?? "");
         res = Apply(Stamp("stamp-drawn.pdf", "/F 4", picture: false), dest, mark);
         Check("stamp: one without a picture is removed without asking", res.Ok && res.AnnotationsRemoved == 1, res.Error ?? "");
+        Streamed(Check, tmp);
+    }
+
+    /// <summary>A stamp whose drawing instructions decide it: an image written into them, or instructions nobody can read.</summary>
+    private static void Streamed(Action<string, bool, string> Check, string tmp)
+    {
+        bool Asks(string filter, string content)
+        {
+            string path = Path.Combine(tmp, "stamp-streamed.pdf");
+            var pdf = new RawPdf();
+            int ap = pdf.Form("0 0 500 700", Font, content, filter);
+            int annot = pdf.Add($"<< /Type /Annot /Subtype /Stamp /Rect [50 50 550 750] /F 4 /AP << /N {ap} 0 R >> >>");
+            int c = pdf.Stream("", "BT /F1 12 Tf 60 770 Td (HEADING) Tj ET");
+            pdf.Save(path, $"{Box} /Resources << {Font} >> /Contents {c} 0 R /Annots [{annot} 0 R]");
+            return PdfRedaction.FindPartlyCoveredPictures(path, Mark(200, 300, 260, 330)).Count == 1;
+        }
+        const string image = "/W 1 /H 1 /BPC 8 /CS /G ID x EI Q";
+        Check("stamp: an image written into its instructions is seen",
+              Asks("", "q 500 0 0 700 0 0 cm\nBI " + image) && Asks("", "BI " + image) && Asks("", "[1 2]BI/W 1 /H 1 ID x EI"), "");
+        Check("stamp: BI and ID that are not operators, or are the wrong way round, are not an image",
+              !Asks("", "/BI gs /ID gs 0 0 5 5 re f") && !Asks("", "q ID x BI Q") && !Asks("", "ABI IDE BID "), "");
+        Check("stamp: instructions that cannot be read count as a picture",
+              Asks("/Filter /RunLengthDecode", "xx") && Asks("/Filter /NoSuchFilter", "xx") && Asks("/Filter /FlateDecode", "not packed")
+              && Asks("/Filter [/ASCIIHexDecode] /DecodeParms [null null]", "4249>"), "");
+
+        // 300 KB of BI with nothing to end them: a search that starts over at each takes a minute.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool asked = Asks("", string.Concat(Enumerable.Repeat("BI ", 100_000)));
+        Check("stamp: any number of BI without an ID is read in one pass", !asked && clock.Elapsed.TotalSeconds < 15, $"{clock.Elapsed.TotalSeconds:F1} s");
     }
 }
