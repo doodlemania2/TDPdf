@@ -630,9 +630,9 @@ namespace TDPdf
                               ?? pr.GetImage();
                     }
                     if (raw is null || raw.Length == 0 || w <= 0 || h <= 0) continue;
-                    var bs = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, raw, w * 4);
-                    bs.Freeze();
-                    bitmaps.Add((bs, w, h));
+                    // No alpha channel in a print job: see OpaquePixels.
+                    OpaquePixels.FlattenOnWhite(raw);
+                    if (PageRaster.ToOpaqueBitmap(raw, w, h, 96) is { } bs) bitmaps.Add((bs, w, h));
                 }
             }
 

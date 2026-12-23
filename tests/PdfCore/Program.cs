@@ -268,6 +268,7 @@ PrintDuplex.Run(Check);
 PrintPlan.Run(Check);
 ColorTests.Run(Check);
 PrintRaster.Run(Check);
+OpaquePixelsTests.Run(Check, tmp);
 OcrTextFitTests.Run(Check, tmp);
 TextSearch.Run(Check, tmp);
 SearchNormalise.Run(Check);
