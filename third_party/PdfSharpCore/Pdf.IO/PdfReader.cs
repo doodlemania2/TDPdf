@@ -482,75 +482,79 @@ namespace PdfSharpCore.Pdf.IO
                     }
                 }
 
-                PdfReference[] irefs2 = document._irefTable.AllReferences;
-                int count2 = irefs2.Length;
+                // TDPdf patch: 3rd and 4th step, newest section first. An object is taken only from its
+                // newest entry. This used to load the object streams of every revision over whatever
+                // was already there, so an object rewritten by a later update came back in its old
+                // version and the next save wrote that old version out. An entry that a later update
+                // replaced is not followed at all: its stream's number may mean something else by now.
 
                 // 3rd: Create iRefs for all compressed objects.
-                Dictionary<int, object> objectStreams = new Dictionary<int, object>();
-                for (int idx = 0; idx < count2; idx++)
+                HashSet<int> compressed = new HashSet<int>();
+                HashSet<int> freed = new HashSet<int>();
+                HashSet<int> objectStreams = new HashSet<int>();
+                List<(PdfObjectID Stream, int Index, bool Optional)> live = new List<(PdfObjectID, int, bool)>();
+                foreach (PdfCrossReferenceStream section in parser.XrefSections)
                 {
-                    PdfReference iref = irefs2[idx];
-                    PdfCrossReferenceStream xrefStream = iref.Value as PdfCrossReferenceStream;
-                    if (xrefStream != null)
+                    bool Superseded(int objectNumber)
                     {
-                        for (int idx2 = 0; idx2 < xrefStream.Entries.Count; idx2++)
+                        // Position -1 marks an entry that only an object stream provided.
+                        return compressed.Contains(objectNumber)
+                            || document._irefTable.ObjectTable.TryGetValue(new PdfObjectID(objectNumber), out PdfReference plain)
+                                && plain.Position != -1 && plain.XrefRevision < section.XrefRevision;
+                    }
+
+                    foreach (PdfCrossReferenceStream.CrossReferenceStreamEntry item in section.Entries)
+                    {
+                        if (item.Type == 0)
+                            freed.Add(item.ObjectNumber);
+                        // Is type xref to compressed object?
+                        if (item.Type != 2 || Superseded(item.ObjectNumber))
+                            continue;
+
+                        // The file is whole without these, so one that cannot be read is left out.
+                        bool optional = section.IsHybridPart || freed.Contains(item.ObjectNumber);
+                        PdfObjectID streamID = new PdfObjectID((int)item.Field2);
+                        int index = (int)item.Field3;
+                        try
                         {
-                            PdfCrossReferenceStream.CrossReferenceStreamEntry item = xrefStream.Entries[idx2];
-                            // Is type xref to compressed object?
-                            if (item.Type == 2)
+                            if (!objectStreams.Contains(streamID.ObjectNumber))
                             {
-                                //PdfReference irefNew = parser.ReadCompressedObject(new PdfObjectID((int)item.Field2), (int)item.Field3);
-                                //document._irefTable.Add(irefNew);
-                                int objectNumber = (int)item.Field2;
-                                if (!objectStreams.ContainsKey(objectNumber))
-                                {
-                                    objectStreams.Add(objectNumber, null);
-                                    PdfObjectID objectID = new PdfObjectID((int)item.Field2);
-                                    parser.ReadIRefsFromCompressedObject(objectID);
-                                }
+                                parser.ReadIRefsFromCompressedObject(streamID);
+                                objectStreams.Add(streamID.ObjectNumber);
                             }
                         }
+                        catch (Exception ex) when (optional)
+                        {
+                            Debug.WriteLine(ex.Message);
+                            continue;
+                        }
+
+                        // The stream's own header has the last word on which object this is.
+                        int objectNumber = parser.CompressedObjectNumber(streamID, index);
+                        if (objectNumber >= 0)
+                        {
+                            if (Superseded(objectNumber))
+                                continue;
+                            compressed.Add(objectNumber);
+                        }
+                        else if (optional)
+                            continue;
+                        live.Add((streamID, index, optional));
                     }
                 }
 
                 // 4th: Read compressed objects.
-                // TDPdf patch: newest section first, and an object is read only from its newest entry.
-                // This used to load the object streams of every revision over whatever was already
-                // there, so an object rewritten by a later update came back in its old version and
-                // the next save wrote that old version out.
-                List<PdfCrossReferenceStream> xrefStreams = new List<PdfCrossReferenceStream>();
-                for (int idx = 0; idx < count2; idx++)
+                foreach (var (streamID, index, optional) in live)
                 {
-                    if (irefs2[idx].Value is PdfCrossReferenceStream section)
-                        xrefStreams.Add(section);
-                }
-                xrefStreams.Sort((a, b) => a.XrefRevision.CompareTo(b.XrefRevision));
-                HashSet<int> compressedRead = new HashSet<int>();
-                foreach (PdfCrossReferenceStream xrefStream in xrefStreams)
-                {
-                    for (int idx2 = 0; idx2 < xrefStream.Entries.Count; idx2++)
+                    try
                     {
-                        PdfCrossReferenceStream.CrossReferenceStreamEntry item = xrefStream.Entries[idx2];
-                        // Is type xref to compressed object?
-                        if (item.Type != 2)
-                            continue;
-
-                        PdfObjectID streamID = new PdfObjectID((int)item.Field2);
-                        int objectNumber = parser.CompressedObjectNumber(streamID, (int)item.Field3);
-                        if (objectNumber >= 0)
-                        {
-                            if (compressedRead.Contains(objectNumber))
-                                continue;
-                            // Position -1 marks an entry that only an object stream provided.
-                            if (document._irefTable.ObjectTable.TryGetValue(new PdfObjectID(objectNumber), out PdfReference plain)
-                                && plain.Position != -1 && plain.XrefRevision < xrefStream.XrefRevision)
-                                continue;
-                            compressedRead.Add(objectNumber);
-                        }
-                        parser.ReadCompressedObject(streamID, (int)item.Field3);
+                        parser.ReadCompressedObject(streamID, index);
+                    }
+                    catch (Exception ex) when (optional)
+                    {
+                        Debug.WriteLine(ex.Message);
                     }
                 }
-
 
                 PdfReference[] irefs = document._irefTable.AllReferences;
                 int count = irefs.Length;
