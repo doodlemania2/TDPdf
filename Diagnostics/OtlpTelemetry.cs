@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
@@ -41,6 +43,10 @@ namespace TDPdf.Diagnostics
         private static ILoggerFactory? s_loggerFactory;
         private static ILogger? s_logger;
         private static ActivitySource? s_activitySource;
+        private static MeterProvider? s_meterProvider;
+        private static Meter? s_meter;
+        private static Counter<long>? s_starts;
+        private static Counter<long>? s_crashes;
 
         public static bool IsEnabled { get; private set; }
 
@@ -87,6 +93,20 @@ namespace TDPdf.Diagnostics
                             ["host.name"] = ResolveHostName(),
                         });
 
+                    // Metrics leave session.id out: it is new on every launch, and as a metric
+                    // attribute it would open a fresh time series each time TDPdf starts.
+                    // host.name stays, because delta points from two machines need separate series.
+                    var metricResource = ResourceBuilder.CreateDefault()
+                        .AddService(serviceName: ServiceName, serviceVersion: appVersion,
+                                    autoGenerateServiceInstanceId: false)
+                        .AddAttributes(new Dictionary<string, object>
+                        {
+                            ["service.namespace"] = ServiceNamespace,
+                            ["deployment.environment"] = environment,
+                            ["deployment.environment.name"] = environment,
+                            ["host.name"] = ResolveHostName(),
+                        });
+
                     void Configure(OtlpExporterOptions o, string signalPath)
                     {
                         o.Endpoint = new Uri($"{endpoint}/v1/{signalPath}");
@@ -119,6 +139,24 @@ namespace TDPdf.Diagnostics
                         .AddSource(ServiceName)
                         .AddOtlpExporter(o => Configure(o, "traces"))
                         .Build();
+
+                    // Delta, not cumulative: a desktop process is short-lived, so each start and
+                    // crash is sent once and the backend adds them up.
+                    s_meterProvider = Sdk.CreateMeterProviderBuilder()
+                        .SetResourceBuilder(metricResource)
+                        .AddMeter(ServiceName)
+                        .AddOtlpExporter((o, reader) =>
+                        {
+                            Configure(o, "metrics");
+                            reader.TemporalityPreference = MetricReaderTemporalityPreference.Delta;
+                            reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = 60_000;
+                        })
+                        .Build();
+                    s_meter = new Meter(ServiceName, appVersion);
+                    s_starts = s_meter.CreateCounter<long>("tdpdf.app.starts");
+                    s_crashes = s_meter.CreateCounter<long>("tdpdf.app.crashes");
+                    // A zero point, so "no crashes" can be told apart from "not reported".
+                    s_crashes.Add(0);
 
                     IsEnabled = true;
                 }
@@ -325,8 +363,25 @@ namespace TDPdf.Diagnostics
             catch { /* swallow */ }
         }
 
+        /// <summary>Counts one interactive launch in <c>tdpdf.app.starts</c>.</summary>
+        public static void CountStart()
+        {
+            try { s_starts?.Add(1); } catch { /* swallow */ }
+        }
+
         /// <summary>
-        /// Bounded flush of the span pipeline before shutdown.
+        /// Counts one crash that ended the app in <c>tdpdf.app.crashes</c>. Called only when a
+        /// spooled record is replayed, which happens once per record, so a crash is never counted
+        /// both by the run that died and by the one after it.
+        /// </summary>
+        public static void CountCrash()
+        {
+            try { s_crashes?.Add(1); } catch { /* swallow */ }
+        }
+
+        /// <summary>
+        /// Bounded flush of the span pipeline before shutdown. Metrics go out when
+        /// <see cref="Shutdown"/> disposes their provider.
         /// </summary>
         /// <remarks>
         /// Spans can be force-flushed directly. Log records cannot: this build drives them through
@@ -342,34 +397,47 @@ namespace TDPdf.Diagnostics
             try { s_tracerProvider?.ForceFlush(timeoutMs); } catch { /* swallow */ }
         }
 
-        /// <summary>Stops export and releases both pipelines. Idempotent, bounded, and never throws.</summary>
-        public static void Shutdown(int timeoutMs = 2000)
+        /// <summary>
+        /// Stops export and releases every pipeline. Idempotent, bounded, and never throws. True when
+        /// the pipelines drained inside the time limit, so nothing is left in memory unsent.
+        /// </summary>
+        public static bool Shutdown(int timeoutMs = 2000)
         {
             ILoggerFactory? loggerFactory;
             TracerProvider? tracerProvider;
             ActivitySource? activitySource;
+            MeterProvider? meterProvider;
+            Meter? meter;
             lock (s_lock)
             {
                 IsEnabled = false;
                 loggerFactory = s_loggerFactory;
                 tracerProvider = s_tracerProvider;
                 activitySource = s_activitySource;
+                meterProvider = s_meterProvider;
+                meter = s_meter;
                 s_loggerFactory = null;
                 s_logger = null;
                 s_tracerProvider = null;
                 s_activitySource = null;
+                s_meterProvider = null;
+                s_meter = null;
+                s_starts = null;
+                s_crashes = null;
             }
 
             try
             {
-                _ = Task.Run(() =>
+                return Task.Run(() =>
                 {
                     try { loggerFactory?.Dispose(); } catch { /* swallow */ }
                     try { tracerProvider?.Dispose(); } catch { /* swallow */ }
                     try { activitySource?.Dispose(); } catch { /* swallow */ }
+                    try { meterProvider?.Dispose(); } catch { /* swallow */ }
+                    try { meter?.Dispose(); } catch { /* swallow */ }
                 }).Wait(Math.Max(0, timeoutMs));
             }
-            catch { /* swallow */ }
+            catch { return false; }
         }
     }
 }

@@ -68,8 +68,27 @@ namespace TDPdf.Diagnostics
                 Trim();
                 string path = Path.Combine(s_dir, $"crash-{Guid.NewGuid():N}.json");
                 File.WriteAllText(path, JsonSerializer.Serialize(record));
+                if (record.Recoverable)
+                    lock (s_recoverable) s_recoverable.Add(path);
             }
             catch { /* swallow */ }
+        }
+
+        /// <summary>This run's records for failures the app carried on from.</summary>
+        private static readonly List<string> s_recoverable = new();
+
+        /// <summary>
+        /// Removes this run's recoverable records. Call only after the exporters have drained: the
+        /// live report has gone out by then, and a replay would report the same failure twice.
+        /// Records of a crash that ended the app stay, because their live report may not have left.
+        /// </summary>
+        public static void ForgetRecoverable()
+        {
+            lock (s_recoverable)
+            {
+                foreach (var path in s_recoverable) TryDelete(path);
+                s_recoverable.Clear();
+            }
         }
 
         /// <summary>

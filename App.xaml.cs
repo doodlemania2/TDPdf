@@ -441,6 +441,7 @@ namespace TDPdf
                 InstallScope.PerUser    => "PerUser",
                 _                        => "Portable",
             };
+            Telemetry.CountStart();
             Telemetry.TrackEvent("App.Startup", new Dictionary<string, string>
             {
                 ["AppVersion"]        = appVersion,

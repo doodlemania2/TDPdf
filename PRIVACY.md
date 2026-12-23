@@ -58,6 +58,9 @@ send reports anywhere else.
 `File.SaveFailed`, `File.SaveRecoveryAttempt`, `File.PrintFailed`, `File.ExportFailed`,
 `Settings.Recovered`, `App.Heartbeat`, `App.SessionEnd`, and operation timings named `Op.*`.
 
+**Counts.** Two numbers, sent with the version and the device name: how many times TDPdf started
+(`tdpdf.app.starts`) and how many times it crashed (`tdpdf.app.crashes`).
+
 `App.Heartbeat` is sent every 15 minutes while TDPdf is running. It says that TDPdf is still
 running and for how long. `App.SessionEnd` records a normal close. A session with no
 `App.SessionEnd` ended in a crash, which is how the crash rate is measured without tracking you.
