@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 
 ## [Unreleased]
 
+## [3.0.1.0] - 2026-12-23
+
+Bug-fix release. Two of these bugs could damage a PDF when it was saved, so everyone should update.
+
+### Fixed
+
+- Password-protected PDFs keep their text. Form field names and choices, comments, titles and bookmarks could come back scrambled when the file was opened, and saving kept them that way. Opening with the owner password could also scramble the page content (RC4 and AES-128 files; AES-256 page content was not affected).
+- A PDF that another program updated by adding to the end of the file opens at its newest version. Some opened at an older version of a page, and saving wrote that older version back.
+- PDFs with damaged or looping cross-reference data that used to hang or refuse to open now open.
+- Undoing a document edit repaints the right page.
+- Opening several files at once while TDPdf is starting opens all of them, one at a time.
+- Merging dropped files names any file it could not read instead of leaving it out silently.
+
+### Changed
+
+- Opt-in telemetry counts starts and crashes, and reports an error the app recovered from once instead of twice. The privacy policy lists both counts.
+
 ## [3.0.0.1] - 2026-12-21
 
 Maintenance release. TDPdf itself does not change: this build is made, signed and checked by a new release pipeline, which now runs the automated checks and security scans on every change and ships a software bill of materials with each release.
@@ -1519,7 +1536,8 @@ First release under the **TDPdf** identity, maintained by **The Doodle Project, 
 
 _Historical entries to be backfilled._
 
-[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.1...HEAD
+[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.1.0...HEAD
+[3.0.1.0]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.1...v3.0.1.0
 [3.0.0.1]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.0...v3.0.0.1
 [3.0.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.3.0.0...v3.0.0.0
 [2.3.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.2.1.0...v2.3.0.0

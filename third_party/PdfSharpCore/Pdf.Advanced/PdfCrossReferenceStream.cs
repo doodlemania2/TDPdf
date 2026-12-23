@@ -45,6 +45,12 @@ namespace PdfSharpCore.Pdf.Advanced
         {
         }
 
+        /// <summary>TDPdf patch: how far back this section is in the /Prev chain, 0 being the newest.</summary>
+        internal int XrefRevision;
+
+        /// <summary>TDPdf patch: read through the /XRefStm of a classic table. Older readers ignored it.</summary>
+        internal bool IsHybridPart;
+
         public readonly List<CrossReferenceStreamEntry> Entries = new List<CrossReferenceStreamEntry>();
 
         [DebuggerDisplay("{Type} {Field2} {Field3}")]
@@ -57,6 +63,9 @@ namespace PdfSharpCore.Pdf.Advanced
             public uint Field2;
 
             public uint Field3;
+
+            /// <summary>TDPdf patch: the object number /Index gives this entry.</summary>
+            public int ObjectNumber;
         }
 
         /// <summary>

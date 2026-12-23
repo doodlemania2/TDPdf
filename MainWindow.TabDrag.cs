@@ -309,8 +309,14 @@ namespace TDPdf
         /// via the single-instance pipe. Brings the window forward and opens the
         /// file in a new tab.
         /// </summary>
-        /// <summary>A forwarded path that arrived before the window was wired up, replayed from Loaded.</summary>
-        private string? _pendingExternalPath;
+        /// <summary>
+        /// Forwarded paths waiting their turn. Opening several files from Explorer forwards one path
+        /// per file, often while the first is still loading, and starting an open cancels the one in
+        /// progress, so they go one at a time and only after the startup file has finished.
+        /// </summary>
+        private readonly Queue<string?> _pendingExternalPaths = new();
+        private bool _startupOpenDone;
+        private bool _openingForwarded;
 
         public void OpenPathFromAnotherInstance(string? path)
         {
@@ -321,7 +327,7 @@ namespace TDPdf
             // it rather than dereferencing null and losing the file the user double-clicked.
             if (!_uiReady)
             {
-                _pendingExternalPath = path;
+                _pendingExternalPaths.Enqueue(path);
                 return;
             }
 
@@ -338,7 +344,23 @@ namespace TDPdf
             Topmost = false;
             Focus();
             if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
-                _ = OpenForwardedPathAsync(path);
+            {
+                _pendingExternalPaths.Enqueue(path);
+                _ = OpenPendingPathsAsync();
+            }
+        }
+
+        private async Task OpenPendingPathsAsync()
+        {
+            if (!_startupOpenDone || _openingForwarded) return;
+            _openingForwarded = true;
+            try
+            {
+                while (_pendingExternalPaths.TryDequeue(out var path))
+                    if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
+                        await OpenForwardedPathAsync(path);
+            }
+            finally { _openingForwarded = false; }
         }
 
         /// <summary>
@@ -364,10 +386,15 @@ namespace TDPdf
         /// <summary>Replays whatever arrived during startup. A no-op in the normal case.</summary>
         private void FlushPendingExternalOpen()
         {
-            if (_pendingExternalPath is null) return;
-            var path = _pendingExternalPath;
-            _pendingExternalPath = null;
-            OpenPathFromAnotherInstance(path);
+            _startupOpenDone = true;
+            if (_pendingExternalPaths.Count == 0) return;
+            if (ReadOnlyGate.ProcessIsReadOnly)
+            {
+                while (_pendingExternalPaths.TryDequeue(out var path)) OpenPathFromAnotherInstance(path);
+                return;
+            }
+            OpenPathFromAnotherInstance(null);   // brings the window forward
+            _ = OpenPendingPathsAsync();
         }
     }
 }

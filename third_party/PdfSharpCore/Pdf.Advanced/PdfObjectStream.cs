@@ -110,6 +110,12 @@ namespace PdfSharpCore.Pdf.Advanced
             return parser.ReadCompressedObject(objectNumber, offset);
         }
 
+        /// <summary>TDPdf patch: the object number stored at the specified index, or -1.</summary>
+        internal int ObjectNumberAt(int index)
+        {
+            return index >= 0 && index < _header.Length ? _header[index][0] : -1;
+        }
+
         /// <summary>
         /// N pairs of integers.
         /// The first integer represents the object number of the compressed object.

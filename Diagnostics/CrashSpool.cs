@@ -54,6 +54,9 @@ namespace TDPdf.Diagnostics
             public string GroupingKey { get; set; } = "";
             public string AppVersion { get; set; } = "";
             public DateTimeOffset TimestampUtc { get; set; }
+
+            /// <summary>The process that wrote it, so a second TDPdf leaves a running one's records alone.</summary>
+            public int ProcessId { get; set; }
         }
 
         /// <summary>
@@ -66,10 +69,30 @@ namespace TDPdf.Diagnostics
             {
                 Directory.CreateDirectory(s_dir);
                 Trim();
+                record.ProcessId = Environment.ProcessId;
                 string path = Path.Combine(s_dir, $"crash-{Guid.NewGuid():N}.json");
                 File.WriteAllText(path, JsonSerializer.Serialize(record));
+                if (record.Recoverable)
+                    lock (s_recoverable) s_recoverable.Add(path);
             }
             catch { /* swallow */ }
+        }
+
+        /// <summary>This run's records for failures the app carried on from.</summary>
+        private static readonly List<string> s_recoverable = new();
+
+        /// <summary>
+        /// Removes this run's recoverable records. Call only after the exporters have drained: the
+        /// live report has gone out by then, and a replay would report the same failure twice.
+        /// Records of a crash that ended the app stay, because their live report may not have left.
+        /// </summary>
+        public static void ForgetRecoverable()
+        {
+            lock (s_recoverable)
+            {
+                foreach (var path in s_recoverable) TryDelete(path);
+                s_recoverable.Clear();
+            }
         }
 
         /// <summary>
@@ -91,6 +114,9 @@ namespace TDPdf.Diagnostics
                     try
                     {
                         var record = JsonSerializer.Deserialize<Record>(File.ReadAllText(file));
+                        // Its writer is still running and has reported it live; opening another PDF
+                        // starts a second process that must not report it again.
+                        if (record is not null && IsRunning(record.ProcessId)) continue;
                         // Delete BEFORE emitting, not after. Once handed over, the exporter's own
                         // disk-retry owns delivery; keeping a copy here would report the same crash
                         // again next launch. And a record that somehow kills the emit path must not
@@ -106,6 +132,22 @@ namespace TDPdf.Diagnostics
                 }
             }
             catch { /* swallow */ }
+        }
+
+        /// <summary>
+        /// True when the process is another TDPdf still running. A number Windows has reused for a
+        /// different TDPdf only delays the record to a later launch.
+        /// </summary>
+        private static bool IsRunning(int processId)
+        {
+            if (processId <= 0 || processId == Environment.ProcessId) return false;
+            try
+            {
+                using var self = System.Diagnostics.Process.GetCurrentProcess();
+                using var other = System.Diagnostics.Process.GetProcessById(processId);
+                return string.Equals(other.ProcessName, self.ProcessName, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }   // no such process
         }
 
         /// <summary>Drops the oldest records once the queue is full.</summary>

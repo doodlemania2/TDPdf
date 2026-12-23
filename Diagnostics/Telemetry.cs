@@ -105,6 +105,12 @@ namespace TDPdf.Diagnostics
             }
         }
 
+        /// <summary>Counts one interactive launch (<c>tdpdf.app.starts</c>).</summary>
+        public static void CountStart()
+        {
+            if (IsEnabled) OtlpTelemetry.CountStart();
+        }
+
         /// <summary>
         /// Emit a custom event. Property values are scrubbed; callers
         /// should still avoid passing file paths, document names, or
@@ -316,7 +322,11 @@ namespace TDPdf.Diagnostics
         /// </remarks>
         public static void Shutdown()
         {
-            OtlpTelemetry.Shutdown();
+            bool wasEnabled = IsEnabled;
+            bool drained = OtlpTelemetry.Shutdown();
+            // This run outlived its recoverable failures and has just handed them to the exporter,
+            // whose disk retry owns them from here. Left in the spool they would be sent again.
+            if (wasEnabled && drained) CrashSpool.ForgetRecoverable();
             try { s_heartbeatTimer?.Dispose(); } catch { /* swallow */ }
             s_heartbeatTimer = null;
             lock (s_lock)
@@ -383,6 +393,9 @@ namespace TDPdf.Diagnostics
                     OtlpTelemetry.TrackCrash(record.ExceptionType, record.Message,
                         record.StackTrace, record.Source, record.Recoverable, record.GroupingKey,
                         replayed: true, crashTimeUtc: record.TimestampUtc.ToString("o"));
+                    // Failures the app carried on from are not crashes, and neither is an install or
+                    // uninstall that reported its error and exited.
+                    if (!record.Recoverable && record.Source is not ("Install" or "Uninstall")) OtlpTelemetry.CountCrash();
                 }
                 catch { /* swallow */ }
             });

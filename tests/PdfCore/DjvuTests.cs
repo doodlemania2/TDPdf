@@ -434,7 +434,7 @@ internal static class DjvuTests
 
             string outPdf = Path.Combine(tmp, "djvu-fake.pdf");
             var progress = new List<int>();
-            var res = DjvuToPdf.Convert(fake, outPdf, null, new Progress<(int Page, int Total)>(p => progress.Add(p.Page)), CancellationToken.None);
+            var res = DjvuToPdf.Convert(fake, outPdf, null, new SyncProgress(p => progress.Add(p.Page)), CancellationToken.None);
             Check("djvu pdf: one PDF page per DjVu page", res.Pages == 4, $"{res.Pages}");
             Check("djvu pdf: a page that will not render stays as a blank page and is named in the notice",
                 res.Notices.Any(n => n.Contains("could not be read") && n.Contains("4")), string.Join("|", res.Notices));
@@ -493,8 +493,7 @@ internal static class DjvuTests
                     if (contents.Elements.GetDictionary(i)?.Stream is { } s) sb.Append(Encoding.Latin1.GetString(s.UnfilteredValue));
                 Check("djvu pdf: the text layer is in render mode 3 (invisible)", sb.ToString().Contains("3 Tr"), "");
             }
-            // Progress<T> posts each report to the thread pool, so they can arrive out of order (0,1,2,4,3 seen on a busy runner): check the highest value, not the last.
-            Check("djvu pdf: progress is reported for every page and at the end", progress.Count >= 4 && progress.Max() == 4, string.Join(",", progress));
+            Check("djvu pdf: progress is reported for every page and at the end", progress.Count >= 4 && progress[^1] == 4, string.Join(",", progress));
 
             bool canceled = false;
             using var cts = new CancellationTokenSource(); cts.Cancel();
@@ -665,4 +664,10 @@ internal static class PeImports
             throw new InvalidDataException("not a readable PE image", ex);
         }
     }
+}
+
+/// <summary>Reports on the calling thread; Progress&lt;T&gt; posts to the pool, late and out of order.</summary>
+file sealed class SyncProgress(Action<(int Page, int Total)> report) : IProgress<(int Page, int Total)>
+{
+    public void Report((int Page, int Total) value) => report(value);
 }

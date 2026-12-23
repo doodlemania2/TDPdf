@@ -232,6 +232,8 @@ SignatureInspect.Run(Check, tmp);
 Duplicate.Run(Check, tmp);
 LetterSpacing.Run(Check);
 RtlLayout.Run(Check);
+XrefRevisions.Run(Check);
+ProtectedStrings.Run(Check);
 XrefStreamSize.Run(Check);
 PasswordProtection.Run(Check);
 SelectCursor.Run(Check);

@@ -159,6 +159,18 @@ namespace PdfSharpCore.Pdf.Advanced
         }
         long _position;
 
+        /// <summary>
+        /// TDPdf patch: which cross-reference section this entry came from while reading, 0 being the
+        /// newest. An object's newest entry is the only one that counts.
+        /// </summary>
+        internal int XrefRevision;
+
+        /// <summary>
+        /// TDPdf patch: the object was read out of an object stream. In a protected file that stream is
+        /// encrypted as a whole, so nothing inside it is encrypted again.
+        /// </summary>
+        internal bool FromObjectStream;
+
         //public bool InUse
         //{
         //  get {return inUse;}

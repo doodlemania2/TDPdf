@@ -28,6 +28,7 @@
 #endregion
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -954,6 +955,56 @@ namespace PdfSharpCore.Pdf.IO
         }
 
         /// <summary>
+        /// TDPdf patch: the number of the object at the index of an object stream that
+        /// ReadIRefsFromCompressedObject has loaded, or -1.
+        /// </summary>
+        internal int CompressedObjectNumber(PdfObjectID streamID, int index)
+        {
+            return _document._irefTable.ObjectTable.TryGetValue(streamID, out PdfReference iref)
+                && iref.Value is PdfObjectStream stream ? stream.ObjectNumberAt(index) : -1;
+        }
+
+        /// <summary>
+        /// TDPdf patch: whether this number names an object stream. Making a PdfObjectStream of any
+        /// other object takes that object's place, so look first when the entry may be out of date.
+        /// </summary>
+        internal bool IsObjectStream(PdfObjectID streamID)
+        {
+            if (!_document._irefTable.ObjectTable.TryGetValue(streamID, out PdfReference iref))
+                return false;
+            PdfObject value = iref.Value ?? ReadObject(null, streamID, false, false);
+            return value is PdfObjectStream
+                || value is PdfDictionary dict && dict.Stream != null && dict.Elements.GetName("/Type") == "/ObjStm";
+        }
+
+        /// <summary>
+        /// TDPdf patch: reads whatever a loaded object stream holds that no usable entry named, so no
+        /// reference is left without an object. What cannot be read becomes null when allowed.
+        /// </summary>
+        internal void ReadUnlistedCompressedObjects(PdfObjectID streamID, bool nullWhenUnreadable)
+        {
+            for (int index = 0; ; index++)
+            {
+                int number = CompressedObjectNumber(streamID, index);
+                if (number < 0)
+                    return;
+                if (!_document._irefTable.ObjectTable.TryGetValue(new PdfObjectID(number), out PdfReference iref)
+                    || iref.Position != -1 || iref.Value != null)
+                    continue;
+                try
+                {
+                    ReadCompressedObject(streamID, index);
+                }
+                catch (Exception ex) when (nullWhenUnreadable)
+                {
+                    Debug.WriteLine(ex.Message);
+                    if (iref.Value == null)
+                        iref.Value = new PdfNullObject(_document);
+                }
+            }
+        }
+
+        /// <summary>
         /// Reads the compressed object with the specified index in the object stream
         /// of the object with the specified object id.
         /// </summary>
@@ -1048,6 +1099,7 @@ namespace PdfSharpCore.Pdf.IO
             PdfObjectID objectID = new PdfObjectID(objectNumber);
             _lexer.Position = offset;
             PdfObject obj = ReadObject(null, objectID, false, true);
+            obj.Reference.FromObjectStream = true;
             return obj.Reference;
         }
 
@@ -1120,7 +1172,9 @@ namespace PdfSharpCore.Pdf.IO
             ReadSymbol(Symbol.StartXRef);
             _lexer.Position = ReadLong();
 
-            // Read all trailers.
+            // Read all trailers, newest first.
+            _xrefRevision = 0;
+            HashSet<long> visited = new HashSet<long> { _lexer.Position };
             while (true)
             {
                 PdfTrailer trailer = ReadXRefTableAndTrailer(_document._irefTable, accuracy);
@@ -1134,11 +1188,71 @@ namespace PdfSharpCore.Pdf.IO
 
                 //if (prev > lexer.PdfLength)
                 //  break;
+                // TDPdf patch: a chain that comes back to a section already read has no older ones.
+                if (!visited.Add(prev))
+                    break;
                 _lexer.Position = prev;
+                _xrefRevision++;
             }
 
             return _document._trailer;
         }
+
+        /// <summary>
+        /// TDPdf patch: reads the cross-reference stream a hybrid file's classic table points at. It
+        /// lists the objects the table calls free, and ranks between that table and its /Prev. A
+        /// damaged one is ignored, as every one used to be.
+        /// </summary>
+        private void ReadHybridXRefStream(PdfCrossReferenceTable xrefTable, long position)
+        {
+            int sections = XrefSections.Count;
+            _xrefRevision++;
+            try
+            {
+                _lexer.Position = position;
+                if (ScanNextToken() != Symbol.Integer)
+                    return;
+                ReadXRefStream(xrefTable);
+                XrefSections[sections].IsHybridPart = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine(ex.Message);
+                XrefSections.RemoveRange(sections, XrefSections.Count - sections);
+            }
+        }
+
+        /// <summary>TDPdf patch: every cross-reference stream read, newest first.</summary>
+        internal readonly List<PdfCrossReferenceStream> XrefSections = new List<PdfCrossReferenceStream>();
+
+        /// <summary>
+        /// TDPdf patch: where the object number ends in the header "n g obj" at the position, or -1
+        /// when that object does not start there. Two positions name one object when these match.
+        /// </summary>
+        private long ObjectHeaderAt(long position, PdfObjectID objectID)
+        {
+            long origin = _lexer.Position;
+            try
+            {
+                _lexer.Position = position;
+                int number = ReadInteger();
+                long end = _lexer.Position;
+                int generation = ReadInteger();
+                return number == objectID.ObjectNumber && generation == objectID.GenerationNumber
+                    && _lexer.ScanNextToken() == Symbol.Obj ? end : -1;
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+            finally
+            {
+                _lexer.Position = origin;
+            }
+        }
+
+        // TDPdf patch: the cross-reference section being read, counted back from the newest.
+        private int _xrefRevision;
 
         /// <summary>
         /// Reads cross reference table(s) and trailer(s).
@@ -1196,7 +1310,7 @@ namespace PdfSharpCore.Pdf.IO
                             // Ignore the latter one.
                             if (xrefTable.Contains(objectID))
                                 continue;
-                            xrefTable.Add(new PdfReference(objectID, position));
+                            xrefTable.Add(new PdfReference(objectID, position) { XrefRevision = _xrefRevision });
                         }
                     }
                     else if (symbol == Symbol.Trailer)
@@ -1204,6 +1318,9 @@ namespace PdfSharpCore.Pdf.IO
                         ReadSymbol(Symbol.BeginDictionary);
                         PdfTrailer trailer = new PdfTrailer(_document);
                         ReadDictionary(trailer, false);
+                        int hybrid = trailer.Elements.GetInteger(PdfTrailer.Keys.XRefStm);
+                        if (hybrid > 0)
+                            ReadHybridXRefStream(xrefTable, hybrid);
                         return trailer;
                     }
                     else
@@ -1277,6 +1394,7 @@ namespace PdfSharpCore.Pdf.IO
             //Debug.Assert(_lexer.Symbol == Symbol.Integer);
 
             int number = _lexer.TokenToInteger;
+            long headerAt = _lexer.Position;
             int generation = ReadInteger();
             Debug.Assert(generation == 0);
 
@@ -1284,11 +1402,16 @@ namespace PdfSharpCore.Pdf.IO
             ReadSymbol(Symbol.BeginDictionary);
             PdfObjectID objectID = new PdfObjectID(number, generation);
 
-            PdfCrossReferenceStream xrefStream = new PdfCrossReferenceStream(_document);
+            PdfCrossReferenceStream xrefStream = new PdfCrossReferenceStream(_document) { XrefRevision = _xrefRevision };
 
             ReadDictionary(xrefStream, false);
             ReadSymbol(Symbol.BeginStream);
             ReadStream(xrefStream);
+            // TDPdf patch: a stale offset can land on an ordinary stream. Check before the object takes
+            // its place in the table, or a page's content would be replaced by this section.
+            if (!(xrefStream.Elements.GetValue(PdfCrossReferenceStream.Keys.W) is PdfArray widths) || widths.Elements.Count != 3)
+                throw new PdfReaderException("The object at a cross-reference offset is not a cross-reference stream.");
+            XrefSections.Add(xrefStream);
 
             // An additional cross-reference (/Prev) could have been referenced in the first cross-reference by position.
             // That goes into item.Type == 1 below and adds its objectID into the xrefTable with just a position and no value.
@@ -1298,14 +1421,18 @@ namespace PdfSharpCore.Pdf.IO
             // 2. If we leave null in iref.Value it would do redundant parsing to resolve the value again.
             if (xrefTable.ObjectTable.TryGetValue(objectID, out PdfReference iref))
             {
-                if (iref.Value == null)
+                // TDPdf patch: a later update may have given this number to another object. That object
+                // is the one the table means, so the old section must not take its place.
+                long listedAt = iref.Value == null ? ObjectHeaderAt(iref.Position, objectID) : -1;
+                if (iref.Value == null && (listedAt == -1 || listedAt == headerAt))
                 {
                     iref.Value = xrefStream;
                 }
             }
-            else
+            else if (!XrefSections.Exists(s => s.Entries.Exists(e => e.Type == 2 && e.ObjectNumber == number)))
             {
                 iref = new PdfReference(xrefStream);
+                iref.XrefRevision = _xrefRevision;
                 iref.ObjectID = objectID;
                 iref.Value = xrefStream;
                 xrefTable.Add(iref);
@@ -1395,6 +1522,7 @@ namespace PdfSharpCore.Pdf.IO
                     PdfCrossReferenceStream.CrossReferenceStreamEntry item =
                         new PdfCrossReferenceStream.CrossReferenceStreamEntry();
 
+                    item.ObjectNumber = subsections[ssc][0] + idx;
                     item.Type = StreamHelper.ReadBytes(bytes, index2 * wsum, wsize[0]);
                     item.Field2 = StreamHelper.ReadBytes(bytes, index2 * wsum + wsize[0], wsize[1]);
                     item.Field3 = StreamHelper.ReadBytes(bytes, index2 * wsum + wsize[0] + wsize[1], wsize[2]);
@@ -1426,7 +1554,7 @@ namespace PdfSharpCore.Pdf.IO
                                 GetType();
 #endif
                                 // Add iref for all uncompressed objects.
-                                xrefTable.Add(new PdfReference(objectID, position));
+                                xrefTable.Add(new PdfReference(objectID, position) { XrefRevision = _xrefRevision });
 
                             }
                             break;
