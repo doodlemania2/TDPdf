@@ -118,6 +118,27 @@ namespace TDPdf.Services
         }
 
         /// <summary>
+        /// The key a radio group's pending choice is stored under: its fully qualified name. The nearest
+        /// /T alone is not enough, because "Buyer.Paid" and "Seller.Paid" are two groups. A group with no
+        /// name at all goes by <paramref name="fieldKey"/> (<see cref="FieldKey"/>).
+        /// </summary>
+        internal static string RadioKey(PdfDictionary widget, int fieldKey)
+        {
+            string name = QualifiedName(widget);
+            return name.Length > 0 ? name : "#" + fieldKey;
+        }
+
+        /// <summary>
+        /// Writes a radio group's choice through one of its widgets: /V on the group's own field (never on
+        /// a parent it shares with another group) and this widget's own /AS.
+        /// </summary>
+        internal static void WriteRadioChoice(PdfDictionary widget, string choice, string widgetOn)
+        {
+            SetValue(widget, new PdfName(choice));
+            widget.Elements["/AS"] = new PdfName(widgetOn == choice ? widgetOn : "/Off");
+        }
+
+        /// <summary>
         /// "Tx|name", "Ch|name" or "Btn|name" for a field that can share its value by name; "" for
         /// anything that cannot (no name, push button, radio group, which already pools by name).
         /// A text field and a check box that happen to share a name are different fields.

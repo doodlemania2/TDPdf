@@ -122,6 +122,7 @@ namespace TDPdf.Services
                     }
                 }
 
+                PdfFormMerge.DropWidgetsOffPages(outPdf);
                 ct.ThrowIfCancellationRequested();
                 progress?.Report("Saving...");
                 // Not Normalize(): its outline scrub drops any /Outlines whose root has no /First yet, and

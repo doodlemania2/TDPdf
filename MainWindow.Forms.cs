@@ -72,7 +72,10 @@ namespace TDPdf
             // "Tx|name", "Ch|name" or "Btn|name": fields sharing one fully qualified name are one
             // logical field (upstream #466), so an edit reaches all of them. "" when the field
             // cannot pool by name (no name, push button, radio group).
-            string GroupId = "");
+            string GroupId = "",
+            // The radio group this button belongs to (FormFieldSiblings.RadioKey): the whole name, since
+            // two groups under different parents can share the last part of it.
+            string RadioKey = "");
 
         /// <summary>
         /// Scans the current page's /Annots for Widget subtypes and overlays interactive
@@ -396,7 +399,7 @@ namespace TDPdf
         /// <summary>The overlay for one radio button of a group.</summary>
         private UIElement BuildRadioOverlay(FormFieldInfo f, FormOverlayContext st)
         {
-            string groupSelected = _formRadioValues.TryGetValue(f.FieldName, out var rv) ? rv
+            string groupSelected = _formRadioValues.TryGetValue(f.RadioKey, out var rv) ? rv
                 : f.CurrentValue; // CurrentValue = parent /V = currently selected on-value
             bool isSelected = groupSelected == f.OnValue;
 
@@ -437,13 +440,13 @@ namespace TDPdf
                 ToolTip    = string.IsNullOrEmpty(f.FieldName) ? null : f.FieldName,
             };
 
-            if (!st.RadioGroups.TryGetValue(f.FieldName, out var groupList))
-                st.RadioGroups[f.FieldName] = groupList = new();
+            if (!st.RadioGroups.TryGetValue(f.RadioKey, out var groupList))
+                st.RadioGroups[f.RadioKey] = groupList = new();
             groupList.Add((dot, f.OnValue));
 
             if (!f.IsReadOnly)
             {
-                string capturedGroup = f.FieldName;
+                string capturedGroup = f.RadioKey;
                 string capturedOn    = f.OnValue;
                 radioBorder.MouseLeftButtonDown += (_, e) =>
                 {
@@ -711,7 +714,7 @@ namespace TDPdf
                     result.Add(new FormFieldInfo(objNum, ft, isCheckBox, isRadio, isMultiLine,
                         name, curVal, onValue, isReadOnly, cx, cy, cw, ch, options,
                         isComb, maxLen, isPushBtn, optionExports, isNumeric, fieldKey, widgetState,
-                        FormFieldSiblings.GroupIdOf(ann)));
+                        FormFieldSiblings.GroupIdOf(ann), FormFieldSiblings.RadioKey(ann, fieldKey)));
                 }
             }
             catch (Exception ex) { FaultSink.Report("Forms.GetPageFormFields", ex); }
@@ -840,19 +843,8 @@ namespace TDPdf
                             string ft2 = fieldDict.Elements["/FT"]?.ToString() ?? "";
                             if (ft2.Contains("Btn"))
                             {
-                                // Find /T on the parent field node.
-                                string fieldName2 = "";
-                                foreach (var n2 in PdfItems.Ancestors(fieldDict))
-                                {
-                                    if (n2.Elements["/T"] is PdfString ts2) fieldName2 = ts2.Value;
-                                    if (!string.IsNullOrEmpty(fieldName2)) break;
-                                }
-                                if (_formRadioValues.TryGetValue(fieldName2, out var radioSel))
-                                {
-                                    fieldDict.Elements["/V"] = new PdfName(radioSel);
-                                    string onVal2 = WidgetOnValue(ann);
-                                    ann.Elements["/AS"] = new PdfName(onVal2 == radioSel ? onVal2 : "/Off");
-                                }
+                                if (_formRadioValues.TryGetValue(FormFieldSiblings.RadioKey(ann, fieldKey), out var radioSel))
+                                    FormFieldSiblings.WriteRadioChoice(ann, radioSel, WidgetOnValue(ann));
                             }
                         }
                         }

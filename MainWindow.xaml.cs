@@ -4490,7 +4490,7 @@ namespace TDPdf
             // Work out which pending values belong to this field BEFORE it is removed, while its
             // widgets can still be found.
             var pendingKeys = FormKeysOfField(_selectedFormWidget);
-            string radioName = NearestPartialName(_selectedFormWidget);
+            string radioName = TDPdf.Services.FormFieldSiblings.QualifiedName(_selectedFormWidget);
 
             PushDocUndo();   // writes pending values into the document first, so Undo brings them back
             bool removed = TDPdf.Services.PdfFormBuilder.RemoveField(_doc, _selectedFormWidget);
@@ -4498,7 +4498,7 @@ namespace TDPdf
 
             // The field is gone, so its typed values must not linger: they would be re-applied to a
             // reused object number, and a radio group's name would keep a selection for nothing.
-            foreach (int k in pendingKeys) { _formTextValues.Remove(k); _formCheckValues.Remove(k); }
+            foreach (int k in pendingKeys) { _formTextValues.Remove(k); _formCheckValues.Remove(k); _formRadioValues.Remove("#" + k); }
             if (radioName.Length > 0 && !AnyWidgetNamed(radioName)) _formRadioValues.Remove(radioName);
 
             MarkDirty();
@@ -4529,15 +4529,7 @@ namespace TDPdf
             return keys;
         }
 
-        /// <summary>The first /T found walking up from the widget (a radio group's name).</summary>
-        private static string NearestPartialName(PdfSharpCore.Pdf.PdfDictionary widget)
-        {
-            foreach (var node in PdfItems.Ancestors(widget))
-                if (node.Elements["/T"] is PdfSharpCore.Pdf.PdfString t && t.Value.Length > 0) return t.Value;
-            return "";
-        }
-
-        /// <summary>True when any remaining widget's nearest partial name is <paramref name="name"/>.</summary>
+        /// <summary>True when any remaining widget's fully qualified name is <paramref name="name"/>.</summary>
         private bool AnyWidgetNamed(string name)
         {
             if (_doc is null) return false;
@@ -4550,7 +4542,7 @@ namespace TDPdf
                     var elem = annots.Elements[i];
                     var w = elem as PdfSharpCore.Pdf.PdfDictionary ?? (elem as PdfSharpCore.Pdf.Advanced.PdfReference)?.Value as PdfSharpCore.Pdf.PdfDictionary;
                     if (w is null || w.Elements["/Subtype"]?.ToString()?.Contains("Widget") != true) continue;
-                    if (NearestPartialName(w) == name) return true;
+                    if (TDPdf.Services.FormFieldSiblings.QualifiedName(w) == name) return true;
                 }
             }
             return false;

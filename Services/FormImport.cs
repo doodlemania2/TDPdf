@@ -76,14 +76,12 @@ namespace TDPdf.Services
                         string ft = "";
                         int flags = 0;
                         bool haveFlags = false;
-                        string leafName = "";
                         var options = new List<string>();
                         var exports = new List<string>();
                         foreach (var node in PdfItems.Ancestors(widget))
                         {
                             if (ft.Length == 0 && node.Elements["/FT"] is { } fti) ft = fti.ToString() ?? "";
                             if (!haveFlags && node.Elements["/Ff"] is PdfInteger fi) { flags = fi.Value; haveFlags = true; }
-                            if (leafName.Length == 0 && node.Elements["/T"] is PdfString ts) leafName = ts.Value;
                             if (options.Count == 0 && PdfItems.Deref(node.Elements["/Opt"]) is PdfArray opt)
                             {
                                 foreach (var o in opt.Elements.Take(10_000))
@@ -124,7 +122,7 @@ namespace TDPdf.Services
                         {
                             target = new FormTarget
                             {
-                                QualifiedName = qualified, Kind = kind, Key = key, RadioName = leafName, ReadOnly = readOnly,
+                                QualifiedName = qualified, Kind = kind, Key = key, RadioName = FormFieldSiblings.RadioKey(widget, key), ReadOnly = readOnly,
                             };
                             target.Options.AddRange(options);
                             target.OptionExports.AddRange(exports);

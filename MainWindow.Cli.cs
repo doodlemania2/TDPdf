@@ -219,10 +219,9 @@ namespace TDPdf
         // ============================================================
         // --merge <out.pdf> <in1> <in2> ...
         // ============================================================
-        // Mirrors the GUI merge (Merge_Click): per source PDF, harvest named
-        // destinations from a ReadOnly open, copy pages from an Import open, then
-        // rewrite named-destination links against the page offset. Image inputs go
-        // through the same importer the GUI drop pipeline uses (AddImagePagesFromFile).
+        // The same append as the GUI merge (PdfPageAssembly.AppendFile: pages, form fields,
+        // named-destination links). Image inputs go through the same importer the GUI drop
+        // pipeline uses (AddImagePagesFromFile).
         private static int CliMerge(List<string> pos, TextWriter con)
         {
             if (pos.Count < 3)
@@ -245,15 +244,7 @@ namespace TDPdf
             {
                 if (IsPdfPath(f))
                 {
-                    int pageOffset = outPdf.PageCount;
-                    Dictionary<string, int> namedDestMap;
-                    using (var srcRead = PdfReader.Open(f, PdfDocumentOpenMode.ReadOnly))
-                        namedDestMap = PdfNamedDestinations.BuildMap(srcRead);
-                    using var src = PdfReader.Open(f, PdfDocumentOpenMode.Import);
-                    for (int i = 0; i < src.PageCount; i++)
-                        outPdf.AddPage(src.Pages[i]);
-                    if (namedDestMap.Count > 0)
-                        PdfNamedDestinations.RewriteLinks(outPdf, pageOffset, namedDestMap);
+                    PdfPageAssembly.AppendFile(outPdf, f);
                 }
                 else
                 {
@@ -284,9 +275,7 @@ namespace TDPdf
             using var importDoc = PdfReader.Open(inPath, PdfDocumentOpenMode.Import);
             if (!PageRangeSpec.TryParseForCli(spec, importDoc.PageCount, out var indices, out string err)) { con.WriteLine(err); return 2; }
 
-            using var newDoc = new PdfDocument();
-            foreach (var idx in indices)
-                newDoc.AddPage(importDoc.Pages[idx]);
+            using var newDoc = PdfPageAssembly.Extract(importDoc, indices);
             PdfSaveNormalizer.Normalize(newDoc);
             CliEnsureParentDir(outPath);
             newDoc.Save(outPath);
@@ -313,8 +302,7 @@ namespace TDPdf
             int digits = Math.Max(3, importDoc.PageCount.ToString().Length);
             for (int i = 0; i < importDoc.PageCount; i++)
             {
-                using var single = new PdfDocument();
-                single.AddPage(importDoc.Pages[i]);
+                using var single = PdfPageAssembly.Extract(importDoc, [i]);
                 PdfSaveNormalizer.Normalize(single);
                 single.Save(Path.Combine(outDir, $"{baseName}-page-{(i + 1).ToString().PadLeft(digits, '0')}.pdf"));
             }

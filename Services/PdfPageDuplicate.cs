@@ -102,7 +102,8 @@ namespace TDPdf.Services
         /// Each PdfPage carries its own /Rotate, and ImportExternalPage clones that key onto the new
         /// page, so a rotated original yields an equally rotated copy with no extra bookkeeping —
         /// and, because the two dictionaries are now separate objects, rotating one afterwards
-        /// leaves the other alone. Both halves of that are pinned by tests/PdfCore.
+        /// leaves the other alone. Both halves of that are pinned by tests/PdfCore. Form fields on a
+        /// copy keep their values but get names of their own (<see cref="PdfFormMerge"/>).
         /// </remarks>
         public static int Duplicate(PdfDocument doc, IEnumerable<int>? selection)
         {
@@ -123,6 +124,11 @@ namespace TDPdf.Services
             // read from `import` anyway, a document nothing here mutates.
             for (int k = 0; k < pages.Length; k++)
                 doc.Pages.Insert(insertAt + k, import.Pages[pages[k]]);
+
+            // The copied form fields came with their names, and two fields of one name share one value:
+            // typing in the copy changed the original. Register them under names of their own.
+            var form = PdfFormMerge.AdoptImportedWidgets(doc, insertAt, pages.Length, import);
+            PdfFormMerge.DropWidgetsOffPages(doc, form.Roots);
 
             return insertAt;
         }

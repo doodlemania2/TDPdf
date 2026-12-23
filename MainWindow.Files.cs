@@ -1086,32 +1086,14 @@ namespace TDPdf
         private int _mergeFormRenames;
 
         /// <summary>
-        /// Appends every page of <paramref name="file"/> to <paramref name="doc"/>, carrying its
-        /// named-destination links across. Shared by File ▸ Merge and the #172 Pages-sidebar file drop, so
+        /// Appends every page of <paramref name="file"/> to <paramref name="doc"/>, carrying its form
+        /// fields and named-destination links across. Shared by File ▸ Merge and the #172 Pages-sidebar file drop, so
         /// there is exactly one PDF-append path and both get the link rewriting. Throws on an unreadable /
         /// encrypted source; callers decide whether that aborts the batch or just skips the file.
         /// </summary>
         private void AppendPdfFileToDoc(PdfDocument doc, string file)
         {
-            int pageOffset = doc.PageCount;
-
-            // Open twice: Import mode for AddPage, ReadOnly for catalog access.
-            using var srcRead = PdfReader.Open(file, PdfDocumentOpenMode.ReadOnly);
-            var namedDestMap = PdfNamedDestinations.BuildMap(srcRead);
-
-            using var src = PdfReader.Open(file, PdfDocumentOpenMode.Import);
-            for (int i = 0; i < src.PageCount; i++)
-                doc.AddPage(src.Pages[i]);
-
-            // The widgets came across with their pages; register their fields (and the /DR fonts
-            // their appearances name) in this document's /AcroForm too.
-            var form = PdfFormMerge.AdoptImportedWidgets(doc, pageOffset, src);
-            _mergeFormRenames += form.FieldsRenamed;
-
-            // Rewrite named-destination links in the newly added pages so they
-            // resolve correctly after the catalog is not imported.
-            if (namedDestMap.Count > 0)
-                PdfNamedDestinations.RewriteLinks(doc, pageOffset, namedDestMap);
+            _mergeFormRenames += PdfPageAssembly.AppendFile(doc, file).FieldsRenamed;
         }
 
         private async void Split_Click(object sender, RoutedEventArgs e)
@@ -1167,9 +1149,7 @@ namespace TDPdf
                         progress.Report(plan.Count == 1
                             ? $"Writing {plan[i].FileName}"
                             : $"Writing part {i + 1} of {plan.Count}");
-                        using var part = new PdfDocument();
-                        foreach (var idx in plan[i].Pages)
-                            part.AddPage(importDoc.Pages[idx]);
+                        using var part = PdfPageAssembly.Extract(importDoc, plan[i].Pages);
                         // Atomic, like every other save: a failure part-way must not leave a torn file.
                         TDPdf.Services.AtomicFileWriter.Write(part.Save, paths[i], ct);
                         written.Add(paths[i]);
@@ -2969,12 +2949,7 @@ namespace TDPdf
             {
                 if (IsPdfPath(f))
                 {
-                    try
-                    {
-                        using var src = PdfReader.Open(f, PdfDocumentOpenMode.Import);
-                        for (int i = 0; i < src.PageCount; i++) outPdf.AddPage(src.Pages[i]);
-                    }
-                    catch { skipped.Add(f); }
+                    try { PdfPageAssembly.AppendFile(outPdf, f); } catch { skipped.Add(f); }
                 }
                 else
                 {
