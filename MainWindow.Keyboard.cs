@@ -15,8 +15,8 @@ namespace TDPdf
         // ============================================================
 
         /// <summary>
-        /// #153: the four chords whose key is identified by a PUNCTUATION character — document
-        /// zoom in / out (Ctrl) and app-wide chrome size up / down (Ctrl+Shift). A
+        /// #153: the chords whose key is identified by a PUNCTUATION character — document
+        /// zoom in / out (Ctrl), app-wide chrome size up / down (Ctrl+Shift) and Settings (Ctrl+,). A
         /// <c>KeyBinding</c> can only match a virtual key, i.e. a key position, which is a US
         /// layout assumption; these match the character the key actually types on whatever layout
         /// is active. The numpad twins stay as KeyBindings in MainWindow.xaml — the numpad is
@@ -56,6 +56,16 @@ namespace TDPdf
                 || ((e.Key == Key.OemMinus || e.Key == Key.Subtract) && mods == ModifierKeys.Control))
             {
                 ChangeZoomByCommand(ZoomChange.Out);
+                return true;
+            }
+            bool shift = mods.HasFlag(ModifierKeys.Shift);
+            if (mods.HasFlag(ModifierKeys.Control)
+                && SettingsShortcut.Matches(KeyLayout.CharFor(e.Key, shift), e.Key == Key.OemComma,
+                    ctrl: true, shift, mods.HasFlag(ModifierKeys.Alt)))
+            {
+                CommitActiveTextBox();
+                // After this key press is done with: the dialog runs its own message loop.
+                Dispatcher.BeginInvoke(new Action(ShowSettingsDialog));
                 return true;
             }
             return false;

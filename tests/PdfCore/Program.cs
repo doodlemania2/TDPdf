@@ -287,6 +287,7 @@ DocumensoWeb.Run(Check);
 SaveNormalize.Run(Check);
 PureLogic.Run(Check);
 LineAngleSnapTests.Run(Check);
+SettingsShortcutTests.Run(Check);
 PromptDefaults.Run(Check);
 InstallLockTests.Run(Check, tmp);
 CleanupSecurity.Run(Check, tmp);

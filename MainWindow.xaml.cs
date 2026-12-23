@@ -2643,6 +2643,19 @@ namespace TDPdf
             confirmLinks.Unchecked += ConfirmOpenLinksSettingChanged;
             panel.Children.Add(confirmLinks);
 
+            // The same for Edit Paragraph's "Don't ask again", which also had no way back.
+            var confirmCover = new CheckBox
+            {
+                Content = "Ask before covering a paragraph that can't be rewritten",
+                IsChecked = !TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt,
+                Foreground = BrushResource("TextPrimary"),
+                ToolTip = "Edit Paragraph covers the original and draws the new text over it when the document's own font can't be used. Ticking \"Don't ask again\" in that prompt clears this.",
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            confirmCover.Checked += ConfirmParagraphCoverSettingChanged;
+            confirmCover.Unchecked += ConfirmParagraphCoverSettingChanged;
+            panel.Children.Add(confirmCover);
+
             // Consent for usage and crash reporting. Sits with the other privacy switches rather
             // than in About, matching where every user preference already lives.
             var telemetry = new CheckBox
@@ -2779,6 +2792,23 @@ namespace TDPdf
             SetStatus(requested
                 ? "Recently opened files are no longer remembered"
                 : "Recently opened files will be remembered");
+        }
+
+        // The paragraph-cover question's "Don't ask again", made two-way like the link one below.
+        private void ConfirmParagraphCoverSettingChanged(object sender, RoutedEventArgs e)
+        {
+            if (sender is not CheckBox cb)
+                return;
+
+            bool ask = cb.IsChecked == true;
+            if (TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt == !ask)
+                return;
+
+            TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt = !ask;
+            TDPdf.Properties.Settings.Default.Save();
+            SetStatus(ask
+                ? "Edit Paragraph will ask before covering the original"
+                : "Edit Paragraph will cover the original without asking");
         }
 
         // Makes the link-confirmation opt-out two-way. The stored setting is the negative
