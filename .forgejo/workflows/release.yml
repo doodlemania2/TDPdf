@@ -87,7 +87,7 @@ jobs:
           auth=()
           [ -z "$GH_RELEASES_WRITE" ] || auth=(-H "Authorization: Bearer $GH_RELEASES_WRITE")
           code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "${auth[@]}" \
-            "https://api.github.com/repos/doodlemania2/TDPdf/releases/tags/$TAG")"
+            "https://api.github.com/repos/The-Doodle-Project/TDPdf/releases/tags/$TAG")"
           case "$code" in
             404) echo "No GitHub release for $TAG yet." ;;
             200) echo "::error::A release for $TAG already exists. Use workflow_dispatch to re-release a tag in place."; exit 1 ;;
@@ -349,7 +349,7 @@ jobs:
 
       # GitHub Releases is the release channel (the download page, the Store fallback and
       # tdpdf-fleet all read it). It needs GH_RELEASES_WRITE, a GitHub token with write on
-      # github.com/doodlemania2/TDPdf. When that is missing or rejected this step FAILS, loudly,
+      # github.com/The-Doodle-Project/TDPdf. When that is missing or rejected this step FAILS, loudly,
       # and the run is failed at the end; it is never skipped silently. The Store step still
       # runs (it uses the Azure blob, not GitHub), but the fleet dispatch waits for this step.
       - name: Create / update GitHub release
@@ -360,16 +360,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_RELEASES_WRITE }}
         run: |
           set -euo pipefail
-          [ -n "$GH_TOKEN" ] || { echo "::error::GH_RELEASES_WRITE is not set. The GitHub release for $TAG was NOT published. Set the secret (a GitHub token with write on doodlemania2/TDPdf) and re-run this workflow."; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::GH_RELEASES_WRITE is not set. The GitHub release for $TAG was NOT published. Set the secret (a GitHub token with write on The-Doodle-Project/TDPdf) and re-run this workflow."; exit 1; }
           command -v gh >/dev/null || { echo "::error::The gh CLI is not installed on this runner."; exit 1; }
-          if ! gh release view "$TAG" --repo doodlemania2/TDPdf >/dev/null 2>&1; then
+          if ! gh release view "$TAG" --repo The-Doodle-Project/TDPdf >/dev/null 2>&1; then
             gh release create "$TAG" \
-              --repo doodlemania2/TDPdf \
+              --repo The-Doodle-Project/TDPdf \
               --title "TDPdf $TAG" \
               --notes-file ".github/release-notes/${TAG}.md" \
               --target "$SHA"
           fi
-          gh release upload "$TAG" dist/* --repo doodlemania2/TDPdf --clobber
+          gh release upload "$TAG" dist/* --repo The-Doodle-Project/TDPdf --clobber
 
       # Points the Microsoft Store listing at the release asset just published.
       #

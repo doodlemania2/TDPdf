@@ -39,7 +39,7 @@ namespace TDPdf.Services
     internal static class UpdateCheck
     {
         private const string ReleasesApi =
-            "https://api.github.com/repos/doodlemania2/TDPdf/releases/latest";
+            "https://api.github.com/repos/The-Doodle-Project/TDPdf/releases/latest";
 
         /// <summary>Administrator switch, alongside the telemetry policy and for the same reasons.</summary>
         private const string PolicyPath = @"SOFTWARE\Policies\TDPdf\Update";

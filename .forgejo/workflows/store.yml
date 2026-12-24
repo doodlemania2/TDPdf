@@ -56,7 +56,7 @@ jobs:
           mkdir -p dist
           # The release lives on the public GitHub repo, so no token is needed. -L follows the
           # redirect GitHub answers with; the SHA-256 below is what makes the bytes trusted.
-          BASE="https://github.com/doodlemania2/TDPdf/releases/download/${TAG}"
+          BASE="https://github.com/The-Doodle-Project/TDPdf/releases/download/${TAG}"
           curl -fsSL --max-time 600 -o "dist/$NAME" "$BASE/$NAME"
           curl -fsSL --max-time 60 -o dist/SHA256SUMS.txt "$BASE/SHA256SUMS.txt"
           (cd dist && grep "  ${NAME}\$" SHA256SUMS.txt | sha256sum -c -)

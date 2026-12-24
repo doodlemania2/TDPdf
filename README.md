@@ -38,7 +38,7 @@ PDF editor for Windows. View, annotate, merge, split, edit text, draw, sign, pri
 
 ## Download
 
-Get TDPdf from the [Microsoft Store](https://apps.microsoft.com/detail/XPDLZDWVQV3W5W), or download the latest signed `TDPdf.exe` from the [Releases page](https://github.com/doodlemania2/TDPdf/releases/latest).
+Get TDPdf from the [Microsoft Store](https://apps.microsoft.com/detail/XPDLZDWVQV3W5W), or download the latest signed `TDPdf.exe` from the [Releases page](https://github.com/The-Doodle-Project/TDPdf/releases/latest).
 
 ## Unattended install
 
@@ -61,7 +61,7 @@ Programs entry, and uninstalls cleanly.
 ## Build from source
 
 ```powershell
-git clone https://github.com/doodlemania2/TDPdf.git
+git clone https://github.com/The-Doodle-Project/TDPdf.git
 cd TDPdf
 dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true
 ```

@@ -2061,13 +2061,13 @@ namespace TDPdf
         private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
         private void HelpGitHub_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf");
 
         private void HelpReportIssue_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf/issues/new");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf/issues/new");
 
         private void HelpChangelog_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf/blob/main/CHANGELOG.md");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf/blob/main/CHANGELOG.md");
 
         // Points at the rendered copy on tdpdf.com, not the repository blob: the Microsoft Store
         // requires a privacy policy at a working URL and the developer agreement wants a link to
@@ -2112,7 +2112,7 @@ namespace TDPdf
                 "Built with PDFium, PdfSharpCore, PdfPig, Tesseract, ImageSharp\n" +
                 "and OpenTelemetry. See Help > Third-Party Licenses for the\n" +
                 "full notices.\n\n" +
-                "https://github.com/doodlemania2/TDPdf";
+                "https://github.com/The-Doodle-Project/TDPdf";
             TdpDialog.Show(this, message, "About TDPdf", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 

@@ -6,7 +6,7 @@ the install switches, where TDPdf installs, how to detect it, how updates work, 
 policy settings for telemetry and the update check.
 
 TDPdf is one signed file, `TDPdf-<version>-win-x64.exe`, from the
-[releases page](https://github.com/doodlemania2/TDPdf/releases). It is signed by
+[releases page](https://github.com/The-Doodle-Project/TDPdf/releases). It is signed by
 **The Doodle Project** through Microsoft Artifact Signing, so the signature validates on any
 Windows machine without deploying a certificate first. Check a download against the release's
 `SHA256SUMS.txt`.

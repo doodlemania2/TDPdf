@@ -72,7 +72,7 @@ namespace TDPdf.Services
             // reachable, so if the embedded copy is unreadable, say where to get it.
             return "The embedded third-party notices could not be read from this build.\r\n\r\n" +
                    "They are published with the source for every release:\r\n" +
-                   "https://github.com/doodlemania2/TDPdf/blob/main/THIRD-PARTY-NOTICES.md";
+                   "https://github.com/The-Doodle-Project/TDPdf/blob/main/THIRD-PARTY-NOTICES.md";
         }
 
         private UIElement BuildContent()

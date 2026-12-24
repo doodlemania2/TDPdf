@@ -96,7 +96,7 @@ The run summary has a table: **Signed** must say `yes`, **Intune** `dispatched t
 Verify: the summary says `Signed | yes`, and the release has `TDPdf-vx.y.z.w-win-x64.exe` plus `SHA256SUMS.txt`:
 
 ```sh
-gh release view vx.y.z.w --repo doodlemania2/TDPdf --json assets --jq '.assets[].name'
+gh release view vx.y.z.w --repo The-Doodle-Project/TDPdf --json assets --jq '.assets[].name'
 ```
 
 ## 5. Microsoft Store

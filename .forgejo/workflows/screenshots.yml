@@ -106,7 +106,7 @@ jobs:
             # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
             $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
             if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
-            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
+            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/The-Doodle-Project/TDPdf/releases/latest').tag_name
           }
           if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
@@ -196,7 +196,7 @@ jobs:
             # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
             $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
             if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
-            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
+            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/The-Doodle-Project/TDPdf/releases/latest').tag_name
           }
           if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
