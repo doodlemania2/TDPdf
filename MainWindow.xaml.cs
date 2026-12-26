@@ -4970,12 +4970,8 @@ namespace TDPdf
             if (_ctx.SearchGaps.Pages is not null && _ctx.SearchGaps.File != _currentFile)
             {
                 // The matches belong to the document as it was: pages may have moved or changed since.
-                ClearSearchHighlights();
-                _allSearchRects.Clear();
-                _searchResultPages.Clear();
-                _ctx.SearchGaps = default;
-                UpdateSearchRedactState();
-                SetStatus("Redact: the document changed since the search. Search again first");
+                _ = RunSearch(_searchBox?.Text ?? "");
+                SetStatus("Redact: the document changed, so TDPdf is searching it again. Check the matches, then redact them");
                 return;
             }
             var gaps = CurrentSearchGaps();
