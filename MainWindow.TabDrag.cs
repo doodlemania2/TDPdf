@@ -80,7 +80,7 @@ namespace TDPdf
 
             if (!ctx.IsDirty)
             {
-                string? clean = ctx.OriginalPath ?? ctx.CurrentFile;
+                string? clean = WindowHandover.SourcePath(ctx.OriginalPath, ctx.CurrentFile);
                 if (clean is not null && File.Exists(clean)) return HandOverPath(ctx, clean);
             }
             if (ctx.OriginalPath is null)
@@ -115,13 +115,13 @@ namespace TDPdf
 
         /// <summary>
         /// The path to give another window for <paramref name="path"/>. The user's own file is given as it
-        /// is. A working copy (a converted book, a new document) is copied under a name that is not tied
+        /// is. A working file (a converted book, a new document, one taken out of a .zip) is copied under a name that is not tied
         /// to this process, because the other window goes on using it after this one has closed. This tab
         /// owns the copy until it is removed with <c>keepFile</c>, so a failed move leaves nothing behind.
         /// </summary>
         private string? HandOverPath(DocumentContext ctx, string path)
         {
-            if (!TempFilePolicy.IsOurs(path)) return path;
+            if (!WindowHandover.IsWorkingPath(path)) return path;
             try
             {
                 string copy = TempFilePolicy.CopyForAnotherWindow(path);
@@ -146,7 +146,7 @@ namespace TDPdf
             string displayName = ctx.DisplayName;
             var (ok, err) = await Task.Run(() =>
             {
-                bool success = WindowTransferServer.TryImport(destPid, path!, out string? error);
+                bool success = WindowTransferServer.TryImport(destPid, path!, displayName, out string? error);
                 return (success, error);
             });
             if (ok)
@@ -180,6 +180,7 @@ namespace TDPdf
                 // stays read-only when its tab is torn off.
                 WindowPlacementMath.Box? tearOffBounds = TearOffBoundsArg() is { } boundsArg && WindowPlacementMath.TryParseBoundsArg(new[] { boundsArg }, out var parsed) ? parsed : null;
                 foreach (var a in WindowLaunch.BuildArgs(path!, ReadOnlyGate.ProcessIsReadOnly, tearOffBounds)) psi.ArgumentList.Add(a);
+                if (WindowHandover.NameArgument(path!, displayName) is { } nameArg) psi.ArgumentList.Add(nameArg);
                 Process.Start(psi);
                 SetStatus($"Opened \"{displayName}\" in a new window.");
                 RemoveTabSilently(ctx, keepFile: path);
@@ -198,7 +199,7 @@ namespace TDPdf
         /// i.e. another TDPdf window's drag landed on us. Runs on the UI thread (dispatched there by
         /// the server); the pipe thread blocks on the returned Task so it only replies OK once the
         /// tab genuinely exists here.</summary>
-        private async Task<bool> ImportTabFromAnotherWindowAsync(string path)
+        private async Task<bool> ImportTabFromAnotherWindowAsync(string path, string? name)
         {
             using var op = Telemetry.StartOperation("TabDrag.Import");
             if (ReadOnlyGate.ProcessIsReadOnly)
@@ -216,8 +217,10 @@ namespace TDPdf
             {
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 Activate();
+                var before = _tabs.Select(t => t.Doc).OfType<object>().ToHashSet();
+                if (name is not null) _handedNames[path] = name;
                 await OpenInTabAsync(path);
-                bool ok = _ctx.Doc is not null;
+                bool ok = WindowHandover.OpenedNewDocument(before, _tabs.Select(t => (object?)t.Doc));
                 if (!ok) op.Fail();
                 return ok;
             }
@@ -227,7 +230,20 @@ namespace TDPdf
                 op.Fail(ex);
                 return false;
             }
+            finally { _handedNames.Remove(path); }
         }
+
+        /// <summary>Names sent with documents being imported right now, by path.</summary>
+        private readonly Dictionary<string, string> _handedNames = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The name to show for a file another window handed over, by the pipe or on this process's command
+        /// line. "Untitled.pdf" when it came without one (an older TDPdf).
+        /// </summary>
+        private string HandedName(string path) =>
+            _handedNames.TryGetValue(path, out var name)
+                ? name
+                : WindowHandover.NameFromArgs(Environment.GetCommandLineArgs(), path) ?? "Untitled.pdf";
 
         private void CancelDocumentWork(bool cancelWindowOperation)
         {

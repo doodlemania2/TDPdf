@@ -197,6 +197,7 @@ FontDictStyleTests.Run(Check);
 FormMergeTests.Run(Check, tmp);
 PageFormsTests.Run(Check, tmp);
 SourceRepairTests.Run(Check, tmp);
+WindowHandoverTests.Run(Check, tmp);
 RepairLossTests.Run(Check, tmp);
 PageLabelTests.Run(Check, tmp);
 NullOutline.Run(Check);

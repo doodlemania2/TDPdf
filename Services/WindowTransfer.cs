@@ -103,14 +103,14 @@ namespace TDPdf.Services
     /// </summary>
     internal sealed class WindowTransferServer : IDisposable
     {
-        private readonly Func<string, Task<bool>> _importHandler;
+        private readonly Func<string, string?, Task<bool>> _importHandler;
         /// <summary>Answers a CLOSEVIEW request: the window that opened this one as a read-only split view asks it to close.</summary>
         public Func<Task<bool>>? CloseViewHandler { get; set; }
         private readonly System.Windows.Threading.Dispatcher _dispatcher;
         private readonly Thread _thread;
         private volatile bool _stopping;
 
-        public WindowTransferServer(System.Windows.Threading.Dispatcher dispatcher, Func<string, Task<bool>> importHandler)
+        public WindowTransferServer(System.Windows.Threading.Dispatcher dispatcher, Func<string, string?, Task<bool>> importHandler)
         {
             _dispatcher = dispatcher;
             _importHandler = importHandler;
@@ -145,10 +145,8 @@ namespace TDPdf.Services
                     string? line = reader.ReadLine();
                     if (line is null) continue;
 
-                    var parts = line.Split('|', 2);
-                    if (parts.Length == 2 && parts[0] == "IMPORT")
+                    if (WindowHandover.TryParseImport(line, out string path, out string? name))
                     {
-                        string path = parts[1];
                         bool ok;
                         string? err = null;
                         try
@@ -156,7 +154,7 @@ namespace TDPdf.Services
                             // Block this background thread — not the UI thread — until the UI
                             // thread finishes actually opening the tab, so the reply only ever
                             // says OK once the document is genuinely up in the target window.
-                            var op = _dispatcher.InvokeAsync(() => _importHandler(path));
+                            var op = _dispatcher.InvokeAsync(() => _importHandler(path, name));
                             ok = op.Task.Unwrap().GetAwaiter().GetResult();
                         }
                         catch (Exception ex)
@@ -171,7 +169,7 @@ namespace TDPdf.Services
                         }
                         writer.WriteLine(ok ? "OK" : $"FAIL:{err ?? "the target window rejected it"}");
                     }
-                    else if (parts[0] == "CLOSEVIEW")
+                    else if (line.Split('|', 2)[0] == "CLOSEVIEW")
                     {
                         bool ok = false;
                         var handler = CloseViewHandler;
@@ -202,12 +200,12 @@ namespace TDPdf.Services
 
         public void Dispose() => _stopping = true;
 
-        /// <summary>Hands a file path to the window running as <paramref name="destProcessId"/>.
+        /// <summary>Hands a file path, and the document's name, to the window running as <paramref name="destProcessId"/>.
         /// Returns false (with <paramref name="error"/> set) if that window never replies OK —
         /// closed mid-drag, busy, or it declined the file — so the caller can keep its own tab
         /// rather than losing the document.</summary>
-        public static bool TryImport(int destProcessId, string path, out string? error, int timeoutMs = 5000)
-            => TrySend(destProcessId, $"IMPORT|{path}", out error, timeoutMs);
+        public static bool TryImport(int destProcessId, string path, string? name, out string? error, int timeoutMs = 5000)
+            => TrySend(destProcessId, WindowHandover.ImportRequest(path, name), out error, timeoutMs);
 
         /// <summary>Asks the read-only split view window running as <paramref name="destProcessId"/> to close itself.</summary>
         public static bool TryCloseView(int destProcessId, out string? error, int timeoutMs = 3000)

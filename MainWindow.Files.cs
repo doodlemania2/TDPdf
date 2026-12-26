@@ -154,7 +154,9 @@ namespace TDPdf
                 _currentFile = result.WorkingPath;
                 // Same reason as the identity block below: a crop reload's DisplayPath is the
                 // "tdpdf_crop_<digits>.pdf" working file, which must not become the tab's name.
-                if (!internalReload) SetDisplayName(System.IO.Path.GetFileName(result.DisplayPath));
+                // A copy handed over by another window shows the name the document had there.
+                bool handed = !internalReload && WindowHandover.IsHandedCopy(result.DisplayPath);
+                if (!internalReload) SetDisplayName(handed ? HandedName(result.DisplayPath) : System.IO.Path.GetFileName(result.DisplayPath));
                 // A genuinely different document in this tab starts from the depth default again — the
                 // sticky OUTLINES expansion belongs to the file that was open, not to the tab. An
                 // internal reload (crop's "tdpdf_crop_<digits>.pdf") is the SAME document, so it keeps
@@ -198,7 +200,7 @@ namespace TDPdf
                 MarkDirty(false);
                 if (!internalReload)
                 {
-                    _ctx.IsUntitled = false;   // a real on-disk open; merged/imported callers set this true afterward
+                    _ctx.IsUntitled = WindowHandover.IsWorkingPath(result.DisplayPath);   // no home: Save asks where
                     _ctx.WasProtected = result.WasProtected;
                     _ctx.Protection = result.Protection;
                 }
@@ -222,25 +224,26 @@ namespace TDPdf
                     readOnlySuffix = " (repaired: the file's structure was damaged)";
                 if (result.RecoveredFromRaster)
                     readOnlySuffix = " (recovered: pages rasterized, text not selectable)";
-                SetStatus($"Opened {System.IO.Path.GetFileName(result.DisplayPath)}{readOnlySuffix}, {_doc.PageCount} page(s)");
+                SetStatus($"Opened {(handed ? _ctx.DisplayName : System.IO.Path.GetFileName(result.DisplayPath))}{readOnlySuffix}, {_doc.PageCount} page(s)");
                 UpdateTabChrome();
 
                 // OriginalPath is the user's document: the in-place save target and the session
                 // entry. A document has one unless WE rebuilt it (raster recovery writes a lossy
-                // reconstruction into %TEMP%) or the path simply is not on disk.
+                // reconstruction into %TEMP%), the path simply is not on disk, or the file is one TDPdf
+                // itself put in %TEMP% (New, merge-on-drop, books, zip extraction, or any of these
+                // handed over by another window).
                 //
-                // Living under %TEMP% is deliberately NOT disqualifying: a PDF opened from an email
+                // Living under %TEMP% is otherwise NOT disqualifying: a PDF opened from an email
                 // attachment extracts to a temp folder and is still a real document the user expects
-                // Ctrl+S to update. The working files TDPdf creates ITSELF (New, merge-on-drop,
-                // imported images, zip extraction) are classified where they are created — see
-                // FinalizeUnsavedTab and OpenSeparatelyAsync — not by where they happen to live.
+                // Ctrl+S to update.
                 //
                 // Assigned unconditionally so reopening into a context that already held a document
                 // can never leave the previous file's path behind. Skipped entirely for an internal
                 // reload, which keeps the tab pointed at the document the user actually opened.
                 if (!internalReload)
                 {
-                    bool hasRealHome = !result.RecoveredFromRaster && System.IO.File.Exists(result.DisplayPath);
+                    bool hasRealHome = WindowHandover.HasRealHome(result.RecoveredFromRaster,
+                        System.IO.File.Exists(result.DisplayPath), result.DisplayPath);
                     _ctx.OriginalPath = hasRealHome ? result.DisplayPath : null;
                     // For a password-protected file this is the encrypted original, not the
                     // decrypted working copy: the original is what a save in place overwrites.
@@ -248,6 +251,13 @@ namespace TDPdf
                     // The recent list keeps its own stricter gate — temp paths are correctly excluded
                     // from it even when they are a perfectly good save target.
                     if (hasRealHome && IsRecentEligiblePath(result.DisplayPath)) AddRecentFile(result.DisplayPath);
+                }
+                if (handed)
+                {
+                    // This tab now owns the copy (also when a repaired one is what is open), and it is the
+                    // only place the document exists, so closing it asks first.
+                    _ctx.TempFiles.Track(result.DisplayPath);
+                    MarkDirty(true);
                 }
             }
             catch
