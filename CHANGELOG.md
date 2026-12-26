@@ -12,7 +12,8 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 
 ### Security and privacy
 
-- Redact Matches finds text in fonts that do not report a letter size, and names pages where it found no text or could not read some of it. Words redacted in such a font are also cleaned from bookmarks and links.
+- Redact Matches finds text in fonts that do not report a letter size, and names pages where it found no text or could not read some of it.
+- Redacting or editing something on a page no longer wipes other text on it when the page uses a font whose letters are small drawings. TDPdf now says so, and offers to redact such a page as an image. Words redacted in such a font are also cleaned from bookmarks and links.
 - When part of a marked page cannot be read, redaction names the page and stops, or offers to turn the page into an image, so a file is not saved looking redacted when it is not.
 - Adding a damaged, protected PDF from the page list no longer removes its protection.
 - Redacting part of a scanned picture inside a stamp or grouped drawing keeps the rest of the picture, and TDPdf asks before turning the page into an image. A stamp it cannot read is no longer removed without asking.

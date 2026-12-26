@@ -347,7 +347,7 @@ def finish(fj, tag, base=BLOB_BASE):
     if len(mine) != 1 or not mine[0]["draft"]:
         raise Failure(f"{tag} is not exactly one draft: nothing to finish")
     assets = {a["name"]: a for a in mine[0].get("assets") or []}
-    if sorted(assets) != sorted(required_files(tag)):
+    if sorted(a["name"] for a in mine[0].get("assets") or []) != sorted(required_files(tag)):
         raise Failure(f"the draft for {tag} is not complete: {sorted(assets)}")
     sums = fj.fetch(assets[SUMS])
     code, public = http("GET", f"{base}/{tag}/{SUMS}")
@@ -360,6 +360,8 @@ def finish(fj, tag, base=BLOB_BASE):
         if hashlib.sha256(fj.fetch(assets[name])).hexdigest() != want:
             raise Failure(f"{name} of the draft does not match {SUMS}")
     fj.send("PATCH", f"/releases/{mine[0]['id']}", "publish the release", {"draft": False})
+    if tag not in [r["tag_name"] for r in published(fj.releases())]:
+        raise Failure(f"{tag} is still not published")
     print(f"Published {tag}, with the files storage already had.")
 
 

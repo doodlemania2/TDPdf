@@ -4971,7 +4971,7 @@ namespace TDPdf
             {
                 // The matches belong to the document as it was: pages may have moved or changed since.
                 _ = RunSearch(_searchBox?.Text ?? "");
-                SetStatus("Redact: the document changed, so TDPdf is searching it again. Check the matches, then redact them");
+                SetStatus("Redact: the document changed, so TDPdf is searching it again. Check the result, then try again");
                 return;
             }
             var gaps = CurrentSearchGaps();

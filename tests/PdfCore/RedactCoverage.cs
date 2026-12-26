@@ -17,6 +17,48 @@ internal static class RedactCoverage
         UnwalkableResources(Check, tmp);
         RemovedWordsOfFlatFonts(Check, tmp);
         ThinGlyphs(Check, tmp);
+        DrawnFonts(Check, tmp);
+    }
+
+    /// <summary>
+    /// PDFium drops all Type 3 text of a content stream it rewrites, so such a page is redacted as a
+    /// picture: only the marked line may go.
+    /// </summary>
+    private static void DrawnFonts(Action<string, bool, string> Check, string tmp)
+    {
+        static int Times(RawPdf p) => p.Add("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>");
+        ContentHazard Inspect(string path)
+        {
+            using var doc = PdfSharpCore.Pdf.IO.PdfReader.Open(path, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.Modify);
+            return PdfContentInspector.Inspect(doc.Pages[0]);
+        }
+        const string content = "BT /F1 40 Tf 100 700 Td (AAAA) Tj ET BT /F1 40 Tf 100 500 Td (BBBB) Tj ET";
+        string src = Path.Combine(tmp, "drawn.pdf"), sound = Path.Combine(tmp, "drawn-not.pdf"), dest = Path.Combine(tmp, "drawn-out.pdf");
+        Write(src, p => FlatType3(p), content);
+        Write(sound, Times, content);
+        Check("drawn font: the page is flagged", Inspect(src) == ContentHazard.DrawnFont, Inspect(src).ToString());
+        Check("drawn font: a page in an ordinary font is not", Inspect(sound) == ContentHazard.None, Inspect(sound).ToString());
+
+        // How dark the line at height y is, 0 to 1.
+        double Ink(string path, int y)
+        {
+            byte[] px = PdfiumInterop.RenderPageWithAnnotations(path, 0, 600, 800)!;
+            int dark = Enumerable.Range(100, 96).Count(x => px[((800 - y) * 600 + x) * 4] < 128);
+            return dark / 96.0;
+        }
+        var mark = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> { [0] = new[] { new PdfiumInterop.PdfRect(95, 690, 210, 740) } };
+        PdfRedaction.Result Redact(params int[] raster)
+        {
+            if (File.Exists(dest)) File.Delete(dest);
+            return PdfRedaction.Apply(src, dest, new PdfRedaction.Request { RectsByPage = mark, RasterizePages = raster });
+        }
+        Check("drawn font: both lines show before", Ink(src, 712) > 0.5 && Ink(src, 512) > 0.5, $"{Ink(src, 712)}, {Ink(src, 512)}");
+        var res = Redact();
+        Check("drawn font: control, removing objects also loses the unmarked line", res.Ok && Ink(dest, 512) < 0.1, res.Error ?? $"{Ink(dest, 512)}");
+        res = Redact(0);
+        using var after = res.Ok ? UglyToad.PdfPig.PdfDocument.Open(dest) : null;
+        Check("drawn font: as a picture, the unmarked line still shows", res.Ok && Ink(dest, 512) > 0.5, res.Error ?? $"{Ink(dest, 512)}");
+        Check("drawn font: and the marked word is gone", res.Ok && !after!.GetPage(1).Text.Contains('A'), res.Error ?? "");
     }
 
     /// <summary>A dash or an underscore is a thin glyph, not one without a height: only it is under the mark.</summary>
