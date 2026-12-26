@@ -83,7 +83,7 @@ internal static class HandTestFaults
     }
 
     /// <summary>The text of the method called <paramref name="name"/>, from its brace to the matching one; empty when it is not there.</summary>
-    private static string Body(string source, string name)
+    internal static string Body(string source, string name)
     {
         var at = Regex.Match(source, @"^ {8}(private|protected|internal)[^\n;=]*\b" + name + @"\([^;{]*\{", RegexOptions.Multiline);
         if (!at.Success) return "";
@@ -92,7 +92,7 @@ internal static class HandTestFaults
         return source[at.Index..i];
     }
 
-    private static string Source(string relative)
+    internal static string Source(string relative)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {

@@ -139,6 +139,7 @@ namespace TDPdf
                 {
                     Panel.SetZIndex(_searchBar, 100);
                     previewGrid.Children.Add(_searchBar);
+                    _searchBar.LayoutUpdated += (_, _) => KeepSearchBarClear();
                 }
             }
 
@@ -148,6 +149,20 @@ namespace TDPdf
             if (_searchStatus != null) _searchStatus.Text = "Enter = next  Shift+Enter = prev";
             _searchBox.Focus();
             Keyboard.Focus(_searchBox);
+        }
+
+        /// <summary>
+        /// In a narrow window the tool bars at the top left reach under the search bar, and hid its box.
+        /// It then hangs below them.
+        /// </summary>
+        private void KeepSearchBarClear()
+        {
+            if (_searchBar is not { Visibility: Visibility.Visible } search || search.Parent is not Grid area) return;
+            double left = area.ActualWidth - search.Margin.Right - search.ActualWidth, top = 0;
+            foreach (var bar in new[] { _drawSettingsBar, _textSettingsBar, _shapeSettingsBar, _formSettingsBar, _redactSettingsBar })
+                if (bar is { Visibility: Visibility.Visible } && bar.Margin.Left + bar.ActualWidth > left)
+                    top = Math.Max(top, bar.ActualHeight);
+            if (Math.Abs(search.Margin.Top - top) > 0.5) search.Margin = new Thickness(0, top, 16, 0);
         }
 
         private void CloseSearchBar()

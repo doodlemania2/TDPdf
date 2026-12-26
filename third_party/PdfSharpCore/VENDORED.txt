@@ -23,6 +23,7 @@ Modified
   Pdf/PdfPages.cs                           depth/cycle/size guards (2.2.1.0)
   Pdf/PdfOutline.cs                         depth/cycle/size guards (2.2.1.0)
   Pdf.Advanced/PdfCIDFont.cs                re-encoded UTF-16 -> UTF-8; content identical to upstream
+  Pdf.Advanced/PdfContent.cs                wrap a page in q/Q before drawing on it unless it provably restores its own state
   Pdf.Advanced/PdfExtGStateTable.cs         ExtGState carrying only /BM (#200)
   Pdf.Filters/FlateDecode.cs                depth/cycle/size guards (2.2.1.0)
   Pdf.IO/Parser.cs                          cross-reference stream default /Index covers max(/Size, entries in the data) (KillerPDF #406); depth/cycle/size guards (2.2.1.0)

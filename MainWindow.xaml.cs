@@ -5238,13 +5238,13 @@ namespace TDPdf
 
             int markCount = PendingRedactionCount;
 
-            // Redaction reloads the document from the redacted file, and unsaved annotations are
-            // overlay state tied to the old one — the same reason a crop or a page delete drops
-            // them. Say so first rather than letting the user find out afterwards.
-            int pendingAnnotations = _annotations.Values.Sum(list => list.Count);
-            string annotationNote = pendingAnnotations == 0 ? "" :
-                $"\n\n{pendingAnnotations} unsaved annotation{(pendingAnnotations == 1 ? "" : "s")} " +
-                "will be discarded. Save the document first if you want to keep them.";
+            // What the user added lives in _annotations, saved or not, and is written into the page
+            // again by every save. Anything touching a mark therefore goes with it; the rest stays.
+            var areas = _redactionMarks.Where(kv => kv.Value.Count > 0).ToDictionary(kv => kv.Key,
+                kv => (IReadOnlyList<RedactionOverlay.Box>)kv.Value
+                    .Select(m => new RedactionOverlay.Box(m.X, m.Y, m.Width, m.Height)).ToList());
+            var touched = RedactionOverlay.Touching(_annotations, areas, DrawnBox);
+            string annotationNote = RedactionOverlay.Note(touched);
 
             var confirm = TdpDialog.ShowYesNo(this,
                 $"Permanently remove the content under {markCount} marked area{(markCount == 1 ? "" : "s")}?\n\n" +
@@ -5262,6 +5262,14 @@ namespace TDPdf
                 // Redact the CURRENT document, structural edits and all — not the file on disk,
                 // which may be several rotations and page deletions behind what is on screen.
                 NormalizeLiveDocumentForTool();
+                // Typed form values too: the reload reads them back from the file, and one under a mark
+                // has to be in the file to be removed from it.
+                if (HasPendingFormValues)
+                {
+                    WriteFormValuesToDocument();
+                    if (_formWriteFailures.Count > 0)
+                        _ = Dispatcher.BeginInvoke(new Action(ReportFormWriteFailures), DispatcherPriority.ApplicationIdle);
+                }
                 await _pdfDocumentService.SaveAsync(() => _doc!.Save(source), CancellationToken.None);
 
                 TDPdf.Services.PdfRedaction.Result Run() =>
@@ -5313,7 +5321,7 @@ namespace TDPdf
                     return;
                 }
 
-                AdoptRedactedFile(result);
+                AdoptRedactedFile(result, touched);
 
                 string summary = $"Redacted {markCount} area{(markCount == 1 ? "" : "s")}: " +
                                  $"{outcome.ObjectsRemoved} object{(outcome.ObjectsRemoved == 1 ? "" : "s")} removed";
@@ -5383,7 +5391,8 @@ namespace TDPdf
         /// and the user, having been told the content was destroyed, would have no reason to look.
         /// The confirmation says this cannot be undone; this is what makes that true.
         /// </remarks>
-        private void AdoptRedactedFile(string redactedPath)
+        /// <param name="touched">The user's own marks that touch a redacted area; all others stay.</param>
+        private void AdoptRedactedFile(string redactedPath, IReadOnlyCollection<PageAnnotation> touched)
         {
             int selectedIdx = PageList.SelectedIndex;
 
@@ -5391,7 +5400,7 @@ namespace TDPdf
             // AdoptWorkingFile retires it.
             AdoptWorkingFile(redactedPath, null, () =>
             {
-                _annotations.Clear();
+                foreach (var list in _annotations.Values) list.RemoveAll(touched.Contains);
                 _redactionMarks.Clear();
                 ESignDropFieldsForLayoutChange(_ctx);
                 ClearMeasurement();
@@ -5407,6 +5416,21 @@ namespace TDPdf
 
                 ReselectAfterAdopt(selectedIdx);
             });
+        }
+
+        /// <summary>Everything a mark can draw on, in canvas pixels: its line width, and replaced text that runs past its box.</summary>
+        private RedactionOverlay.Box DrawnBox(PageAnnotation a)
+        {
+            var r = a switch
+            {
+                TextEditAnnotation tea => Rect.Union(tea.OriginalBounds, TextEditHitBounds(tea)),
+                ImageEditAnnotation iea => Rect.Union(iea.OriginalBounds, iea.TargetBounds),
+                _ => MarkBounds(a),
+            };
+            if (r.IsEmpty) return new RedactionOverlay.Box(double.NaN, 0, 0, 0);
+            double line = a switch { InkAnnotation ink => ink.StrokeWidth, ShapeAnnotation shape => shape.StrokeWidth, _ => 0 };
+            r.Inflate(line / 2 + 2, line / 2 + 2);
+            return new RedactionOverlay.Box(r.X, r.Y, r.Width, r.Height);
         }
 
         /// <summary>
