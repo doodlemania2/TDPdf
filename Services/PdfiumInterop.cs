@@ -621,12 +621,14 @@ namespace TDPdf.Services
                 var orphaned = new List<IntPtr>();
                 try
                 {
+                    var unloaded = new List<int>();
                     foreach (var (pageIndex, rects) in rectsByPage)
                     {
                         if (rects is null || rects.Count == 0) continue;
 
                         IntPtr page = FPDF_LoadPageRaw(doc, pageIndex);
-                        if (page == IntPtr.Zero) continue;
+                        // A page skipped here would be saved looking redacted, so it stops everything.
+                        if (page == IntPtr.Zero) { unloaded.Add(pageIndex); continue; }
                         try
                         {
                             bool touched = RedactPageObjects(
@@ -639,6 +641,12 @@ namespace TDPdf.Services
                             }
                         }
                         finally { FPDF_ClosePageRaw(page); }
+                    }
+
+                    if (unloaded.Count > 0)
+                    {
+                        outcome.Error = $"TDPdf could not load {SearchCoverage.Pages(unloaded)}";
+                        return outcome;
                     }
 
                     if (!PdfiumSave(doc, destPath))
@@ -971,13 +979,19 @@ namespace TDPdf.Services
         {
             bool touched = false;
             int count = FPDFPage_CountObjectsRaw(page);
+            // Anything that cannot be listed or placed may be under a mark: only a picture of the
+            // page is sure to be rid of it.
+            if (count < 0) outcome.NeedsRaster.Add(pageIndex);
 
             for (int i = count - 1; i >= 0; i--)
             {
                 IntPtr obj = FPDFPage_GetObjectRaw(page, i);
-                if (obj == IntPtr.Zero) continue;
-                if (!TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t))
+                if (obj == IntPtr.Zero
+                    || !TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t))
+                {
+                    outcome.NeedsRaster.Add(pageIndex);
                     continue;
+                }
 
                 int type = FPDFPageObj_GetTypeRaw(obj);
                 var hit = Classify(rects, l, b, r, t);
@@ -1044,11 +1058,15 @@ namespace TDPdf.Services
             }
             var inner = Concat(m, toPage);
             int count = FPDFFormObj_CountObjectsRaw(form);
+            if (count < 0) outcome.NeedsRaster.Add(pageIndex);
             for (int i = 0; i < count; i++)
             {
                 IntPtr obj = FPDFFormObj_GetObjectRaw(form, (uint)i);
-                if (obj == IntPtr.Zero) continue;
-                if (!TryPageBounds(obj, inner, out double l, out double b, out double r, out double t)) continue;
+                if (obj == IntPtr.Zero || !TryPageBounds(obj, inner, out double l, out double b, out double r, out double t))
+                {
+                    outcome.NeedsRaster.Add(pageIndex);
+                    continue;
+                }
                 var hit = Classify(rects, l, b, r, t);
                 if (hit == Hit.None) continue;
 
@@ -1089,15 +1107,24 @@ namespace TDPdf.Services
                     var tight = rects.Select(r => new PdfRect(r.Left + hair, r.Bottom + hair, r.Right - hair, r.Top - hair))
                                      .Where(r => r.Right > r.Left && r.Top > r.Bottom).ToList();
                     IntPtr page = FPDF_LoadPageRaw(doc, pageIndex);
-                    if (page == IntPtr.Zero) continue;
+                    if (page == IntPtr.Zero)
+                    {
+                        outcome.Error = $"page {pageIndex + 1} could not be loaded to check the redaction";
+                        return;
+                    }
                     try
                     {
                         int count = FPDFPage_CountObjectsRaw(page);
+                        if (count < 0) outcome.NeedsRaster.Add(pageIndex);
                         for (int i = 0; i < count; i++)
                         {
                             IntPtr obj = FPDFPage_GetObjectRaw(page, i);
-                            if (obj == IntPtr.Zero) continue;
-                            if (!TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t)) continue;
+                            if (obj == IntPtr.Zero
+                                || !TryPageBounds(obj, IdentityMatrix, out double l, out double b, out double r, out double t))
+                            {
+                                outcome.NeedsRaster.Add(pageIndex);
+                                break;
+                            }
                             var hit = Classify(tight, l, b, r, t);
                             // Forms and images that are partly covered were judged, and reported, above.
                             bool judged = hit == Hit.Partial &&

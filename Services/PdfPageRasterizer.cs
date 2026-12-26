@@ -73,7 +73,11 @@ namespace TDPdf.Services
 
                 foreach (int pageIndex in pages.Distinct().OrderBy(i => i))
                 {
-                    if (pageIndex < 0 || pageIndex >= doc.PageCount) continue;
+                    if (pageIndex < 0 || pageIndex >= doc.PageCount)
+                    {
+                        error = $"page {pageIndex + 1} is not in the document";
+                        return false;
+                    }
                     var page = doc.Pages[pageIndex];
 
                     var (wPt, hPt) = PdfPageGeometry.DisplaySize(page);

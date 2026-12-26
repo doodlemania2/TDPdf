@@ -8,10 +8,13 @@ internal static class RedactCoverage
 {
     public static void Run(Action<string, bool, string> Check, string tmp)
     {
-        Console.WriteLine("\nRedaction coverage: letters with no height or width");
+        Console.WriteLine("\nRedaction coverage: letters with no height or width, and pages that cannot be read");
         DegenerateLetters(Check, tmp);
         Boxes(Check);
         SearchGaps(Check, tmp);
+        MissingPages(Check, tmp);
+        UnreadableText(Check, tmp);
+        UnwalkableResources(Check, tmp);
     }
 
     private const string Unicode =
@@ -188,4 +191,85 @@ internal static class RedactCoverage
             $"/MediaBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {second} 0 R");
     }
 
+    private static void MissingPages(Action<string, bool, string> Check, string tmp)
+    {
+        string src = Path.Combine(tmp, "cover-missing.pdf"), dest = Path.Combine(tmp, "cover-missing-out.pdf");
+        Write(src, p => FlatType3(p), "BT /F1 12 Tf 100 600 Td (ABAB) Tj ET");
+        var mark = new[] { new PdfiumInterop.PdfRect(90, 590, 140, 620) };
+        var rects = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> { [0] = mark, [3] = mark };
+        if (File.Exists(dest)) File.Delete(dest);
+
+        var outcome = PdfiumInterop.RemoveObjectsIntersecting(src, Path.Combine(tmp, "cover-missing-pdfium.pdf"), rects, true);
+        Check("a page that will not load stops the object pass", !outcome.Ok, outcome.Error ?? "reported success");
+
+        var res = PdfRedaction.Apply(src, dest, new PdfRedaction.Request { RectsByPage = rects });
+        Check("a mark on a page that is not there refuses the whole redaction", !res.Ok && !File.Exists(dest), res.Error ?? "written");
+        Check("the refusal names the page", res.Error?.Contains("page 4") == true, res.Error ?? "no error");
+    }
+
+    private static void UnreadableText(Action<string, bool, string> Check, string tmp)
+    {
+        // A second copy of the word in a link address: only knowing the page's words can find it.
+        const string link = "/OpenAction << /S /URI /URI (https://example.test/abab) >>";
+        var mark = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>>
+        {
+            [0] = new[] { new PdfiumInterop.PdfRect(90, 590, 140, 620) },
+        };
+        (bool Written, PdfRedaction.Result Result) Redact(string name, string catalog, bool raster)
+        {
+            string src = Path.Combine(tmp, $"cover-{name}.pdf"), dest = Path.Combine(tmp, $"cover-{name}-out.pdf");
+            WriteUnreadable(src, catalog);
+            if (File.Exists(dest)) File.Delete(dest);
+            var res = PdfRedaction.Apply(src, dest, new PdfRedaction.Request
+            {
+                RectsByPage = mark,
+                RasterizePages = raster ? new[] { 0 } : Array.Empty<int>(),
+            });
+            return (File.Exists(dest), res);
+        }
+
+        var (written, res) = Redact("unread-objects", link, raster: false);
+        Check("unread words are not taken to be absent from a link address", !res.Ok && !written,
+              res.Error ?? "written with the link unchecked");
+        Check("and the refusal names the page", res.Error?.Contains("page 1") == true, res.Error ?? "no error");
+
+        (written, res) = Redact("unread-link", link, raster: true);
+        Check("rasterized: unread words are not taken to be absent from a link address", !res.Ok && !written,
+              res.Error ?? "written with the link unchecked");
+        Check("rasterized: that refusal names the page too", res.Error?.Contains("page 1") == true, res.Error ?? "no error");
+
+        (written, res) = Redact("unread-bookmark", "/Outlines << /First << /Title (abab) >> >>", raster: true);
+        Check("rasterized: unread words are not taken to be absent from a bookmark", !res.Ok && !written
+              && res.Error?.Contains("page 1") == true, res.Error ?? "written");
+
+        (written, res) = Redact("unread-plain", "", raster: true);
+        Check("rasterized: with nowhere else for the words to be, the page is still redacted", res.Ok && written, res.Error ?? "");
+    }
+
+    /// <summary>
+    /// A marked picture beside forms nested too deep to follow: what the page still uses cannot be
+    /// worked out, so the removed picture would stay in the file.
+    /// </summary>
+    private static void UnwalkableResources(Action<string, bool, string> Check, string tmp)
+    {
+        var pdf = new RawPdf();
+        int picture = pdf.Image(4, 4, 200, 10, 10);
+        int form = pdf.Form("0 0 1 1", "", "q Q");
+        for (int i = 0; i < 40; i++) form = pdf.Form("0 0 1 1", $"/XObject << /F {form} 0 R >>", "/F Do");
+        int content = pdf.Stream("", "q 50 0 0 50 100 600 cm /Im Do Q q 1 0 0 1 400 100 cm /F Do Q");
+        string src = Path.Combine(tmp, "cover-deep.pdf"), dest = Path.Combine(tmp, "cover-deep-out.pdf");
+        pdf.Save(src, $"/MediaBox [0 0 600 800] /Resources << /XObject << /Im {picture} 0 R /F {form} 0 R >> >> /Contents {content} 0 R");
+        if (File.Exists(dest)) File.Delete(dest);
+
+        var res = PdfRedaction.Apply(src, dest, new PdfRedaction.Request
+        {
+            RectsByPage = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>>
+            {
+                [0] = new[] { new PdfiumInterop.PdfRect(90, 590, 160, 660) },
+            },
+        });
+        Check("a page whose use of pictures cannot be followed is not saved with the removed one inside",
+              !res.Ok && !File.Exists(dest), res.Error ?? $"written, {res.ObjectsRemoved} removed");
+        Check("that refusal names the page too", res.Error?.Contains("page 1") == true, res.Error ?? "no error");
+    }
 }

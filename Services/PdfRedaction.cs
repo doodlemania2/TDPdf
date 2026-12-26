@@ -109,9 +109,14 @@ namespace TDPdf.Services
             {
                 // The text under the marks, read while it still exists. Bookmark titles are cleaned
                 // against it; null (unreadable source) makes any existing title a refusal later.
+                var unread = new SortedSet<int>();
                 IReadOnlyList<string>? removedTerms;
-                try { removedTerms = CollectRemovedTerms(srcPath, request.RectsByPage); }
-                catch { removedTerms = null; }
+                try { removedTerms = CollectRemovedTerms(srcPath, request.RectsByPage, unread); }
+                catch { unread.UnionWith(request.RectsByPage.Keys); removedTerms = null; }
+                if (unread.Count > 0) removedTerms = null;   // a partial list would pass as a whole one
+                string UnreadRefusal() =>
+                    $"the text on {SearchCoverage.Pages(unread)} could not be read, so TDPdf cannot check that " +
+                    "bookmarks, links, scripts and descriptions do not repeat it";
 
                 // A page is redacted one way or the other, never both: rasterising it replaces
                 // everything on it anyway, so removing objects there first would be work thrown
@@ -240,7 +245,8 @@ namespace TDPdf.Services
                 if (!TryScrubResidue(afterRaster, residue, request.RectsByPage, removedTerms,
                         out var residueReport, out bool residueWrote, out string? residueError))
                 {
-                    result.Error = residueError ?? "the hidden copies of the marked content could not be removed";
+                    result.Error = unread.Count > 0 ? UnreadRefusal()
+                        : residueError ?? "the hidden copies of the marked content could not be removed";
                     return result;
                 }
                 if (residueWrote) afterResidue = residue;
@@ -302,7 +308,7 @@ namespace TDPdf.Services
                 var residual = FindResidue(verifyPath, request.RectsByPage, removedTerms, request.ScrubMetadata);
                 if (residual.Count > 0)
                 {
-                    result.Error =
+                    result.Error = unread.Count > 0 ? UnreadRefusal() :
                         $"redaction could not be confirmed because {residual.Count} hidden copy(ies) of the " +
                         $"marked content remain ({string.Join("; ", residual.Distinct().Take(5))}), so the file was not written";
                     return result;
@@ -410,16 +416,21 @@ namespace TDPdf.Services
             foreach (var (pageIndex, rects) in rectsByPage)
             {
                 if (rects is null || rects.Count == 0) continue;
-                if (pageIndex < 0 || pageIndex >= doc.NumberOfPages) continue;
-                if (pageIndex >= geometry.PageCount)
+                if (pageIndex < 0 || pageIndex >= doc.NumberOfPages || pageIndex >= geometry.PageCount)
                     throw new InvalidOperationException(
                         $"page {pageIndex + 1} could not be read back to verify the redaction");
 
                 var pageGeometry = geometry.Pages[pageIndex];
                 var framed = rects.Select(r => PdfPageGeometry.PdfToTextFrame(pageGeometry, r)).ToList();
 
-                var page = doc.GetPage(pageIndex + 1);   // PdfPig pages are 1-based
-                foreach (var word in page.GetWords())
+                IReadOnlyList<UglyToad.PdfPig.Content.Word> words;
+                try { words = doc.GetPage(pageIndex + 1).GetWords().ToList(); }   // PdfPig pages are 1-based
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        $"page {pageIndex + 1} could not be read back to verify the redaction ({ex.Message})", ex);
+                }
+                foreach (var word in words)
                 {
                     bool inside = word.Letters.Any(letter =>
                     {

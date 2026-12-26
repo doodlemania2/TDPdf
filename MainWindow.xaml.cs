@@ -5172,27 +5172,41 @@ namespace TDPdf
             // although page geometry alone gives the same frame the marks were drawn in. Only a
             // degenerate page box, which has no frame at all, still stops it.
             var rects = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>>();
+            var unmapped = new List<int>();
             foreach (var (pageIndex, marks) in _redactionMarks)
             {
                 if (marks.Count == 0) continue;
-                if (pageIndex < 0 || pageIndex >= _doc.PageCount) continue;
-                var dims = EnsureRenderDims(pageIndex);
-                if (dims.w <= 0 || dims.h <= 0)
+                try
                 {
-                    TdpDialog.Show(this,
-                        $"Page {pageIndex + 1} has marks, but its page size could not be read, so TDPdf cannot " +
-                        "map them onto the page. Nothing was redacted.",
-                        "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    var dims = EnsureRenderDims(pageIndex);
+                    if (pageIndex < 0 || pageIndex >= _doc.PageCount || dims.w <= 0 || dims.h <= 0)
+                    {
+                        unmapped.Add(pageIndex);
+                        continue;
+                    }
+                    var page = _doc.Pages[pageIndex];
+                    // The canvas-to-PDF mapping lives in the service beside the pipeline that consumes
+                    // it, not here: it is page geometry, it is where a wrong rectangle would silently
+                    // redact the wrong thing, and out there it is reachable by the tests.
+                    rects[pageIndex] = marks
+                        .Select(m => TDPdf.Services.PdfPageGeometry.CanvasRectToPdf(
+                            page, m.X, m.Y, m.Width, m.Height, dims.w, dims.h))
+                        .ToList();
                 }
-                var page = _doc.Pages[pageIndex];
-                // The canvas-to-PDF mapping lives in the service beside the pipeline that consumes
-                // it, not here: it is page geometry, it is where a wrong rectangle would silently
-                // redact the wrong thing, and out there it is reachable by the tests.
-                rects[pageIndex] = marks
-                    .Select(m => TDPdf.Services.PdfPageGeometry.CanvasRectToPdf(
-                        page, m.X, m.Y, m.Width, m.Height, dims.w, dims.h))
-                    .ToList();
+                catch (Exception ex)
+                {
+                    Telemetry.TrackCrash(ex, "Redact", recoverable: true);
+                    unmapped.Add(pageIndex);
+                }
+            }
+            if (unmapped.Count > 0)
+            {
+                TdpDialog.Show(this,
+                    $"TDPdf could not read {TDPdf.Services.SearchCoverage.Pages(unmapped)}, so it cannot " +
+                    "apply the marks there. Nothing was redacted.",
+                    "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetStatus("Redaction refused. The document was not changed");
+                return;
             }
             if (rects.Count == 0) { SetStatus("Redact: nothing marked"); return; }
 

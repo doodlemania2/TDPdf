@@ -47,8 +47,10 @@ namespace TDPdf.Services
         /// text come out of the default extractor scrambled, while a bookmark title is written the way
         /// it is read. A page with either is read a second time, in reading order; both spellings count.
         /// </remarks>
+        /// <param name="unread">Receives the marked pages whose text could not be read.</param>
         internal static IReadOnlyList<string> CollectRemovedTerms(
-            string srcPath, IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage)
+            string srcPath, IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage,
+            ICollection<int>? unread = null)
         {
             var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // Kept apart until the end: each has its own limit, so these can never crowd out a plain word.
@@ -60,33 +62,37 @@ namespace TDPdf.Services
             {
                 if (rects is null || rects.Count == 0) continue;
                 if (pageIndex < 0 || pageIndex >= doc.NumberOfPages || pageIndex >= geometry.PageCount) continue;
-                var framed = rects.Select(r => PdfPageGeometry.PdfToTextFrame(geometry.Pages[pageIndex], r)).ToList();
-
-                bool Inside(double left, double bottom, double right, double top) =>
-                    framed.Any(r => PdfPageGeometry.ContainsCenter(r, left, bottom, right, top));
-                var page = doc.GetPage(pageIndex + 1);
-                AddTermsInReadingOrder(read, page, Inside);
-
-                var run = new List<string>();
-                void Flush()
+                try
                 {
-                    if (run.Count > 1) AddTerm(terms, string.Join(" ", run));
-                    run.Clear();
-                }
-                foreach (var word in page.GetWords())
-                {
-                    bool inside = word.Letters.Any(letter =>
+                    var framed = rects.Select(r => PdfPageGeometry.PdfToTextFrame(geometry.Pages[pageIndex], r)).ToList();
+
+                    bool Inside(double left, double bottom, double right, double top) =>
+                        framed.Any(r => PdfPageGeometry.ContainsCenter(r, left, bottom, right, top));
+                    var page = doc.GetPage(pageIndex + 1);
+                    AddTermsInReadingOrder(read, page, Inside);
+
+                    var run = new List<string>();
+                    void Flush()
                     {
-                        var b = letter.BoundingBox;
-                        return Inside(b.Left, b.Bottom, b.Right, b.Top);
-                    });
-                    if (!inside) { Flush(); continue; }
-                    string w = TrimTerm(word.Text);
-                    AddTerm(terms, w);
-                    run.Add(w);
-                    if (terms.Count > 5000) break;   // a whole page redacted; the structure clearing covers it
+                        if (run.Count > 1) AddTerm(terms, string.Join(" ", run));
+                        run.Clear();
+                    }
+                    foreach (var word in page.GetWords())
+                    {
+                        bool inside = word.Letters.Any(letter =>
+                        {
+                            var b = letter.BoundingBox;
+                            return Inside(b.Left, b.Bottom, b.Right, b.Top);
+                        });
+                        if (!inside) { Flush(); continue; }
+                        string w = TrimTerm(word.Text);
+                        AddTerm(terms, w);
+                        run.Add(w);
+                        if (terms.Count > 5000) break;   // a whole page redacted; the structure clearing covers it
+                    }
+                    Flush();
                 }
-                Flush();
+                catch when (unread is not null) { unread.Add(pageIndex); }
             }
             terms.UnionWith(read);
             return terms.ToList();
@@ -164,8 +170,10 @@ namespace TDPdf.Services
         {
             private readonly Regex? _re;
             private readonly List<string> _folded = new();
-            internal TermMatcher(IReadOnlyList<string>? terms)
+            private readonly bool _any;
+            internal TermMatcher(IReadOnlyList<string>? terms, bool anyTextMatches = false)
             {
+                _any = anyTextMatches;
                 if (terms is null || terms.Count == 0) return;
                 var parts = terms.OrderByDescending(t => t.Length).Select(t => Regex.Escape(t).Replace("\\ ", "\\s+"));
                 _re = new Regex("(?=(" + string.Join("|", parts) + "))",
@@ -173,7 +181,8 @@ namespace TDPdf.Services
                 _folded = terms.Where(RtlReadingOrder.HasRightToLeft).Select(RtlReadingOrder.FoldPhrase)
                     .Where(f => f.Length >= 3).Distinct().ToList();
             }
-            internal bool IsMatch(string s) => _re is not null && _re.IsMatch(s) || IsFoldedMatch(s);
+            internal bool IsMatch(string s) =>
+                _any && !string.IsNullOrWhiteSpace(s) || _re is not null && _re.IsMatch(s) || IsFoldedMatch(s);
             internal string Replace(string s)
             {
                 string replaced = _re is null ? s : ReplaceAll(_re, s);
@@ -446,7 +455,8 @@ namespace TDPdf.Services
             var found = new List<string>();
             using var doc = PdfReader.Open(path, PdfDocumentOpenMode.Import);
             var markedPages = MarkedPages(rectsByPage, doc.PageCount);
-            var matcher = new TermMatcher(removedTerms);
+            // Unknown words are not absent words: any text where a copy could sit then counts.
+            var matcher = new TermMatcher(removedTerms, anyTextMatches: removedTerms is null);
 
             if (doc.Internals.Catalog.Elements.ContainsKey("/PieceInfo"))
                 found.Add("private editor data (/PieceInfo) on the document");
