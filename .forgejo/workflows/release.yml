@@ -27,8 +27,9 @@ name: release
 # storage). A storage failure turns the run red without stopping Intune. build/ci/forgejo_release.py
 # does the release and the copy.
 #
-# Signing, Intune and the Store are gated on their variable or secret being present, so the workflow
-# degrades to build-and-release (unsigned, Forgejo only) rather than failing if one is missing.
+# Intune and the Store are gated on their variable or secret being present, so a missing one is skipped
+# rather than failing the run. Without the signing variables only a dry run can finish: an unsigned
+# exe is never released.
 #
 # Hardening: the tag is validated before anything else and reaches shell only through env; the
 # commit released must be reachable from origin/main; the tag must equal the csproj
@@ -322,7 +323,7 @@ jobs:
 
       - name: Warn if unsigned
         if: env.HAS_AZSIGN != 'true'
-        run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. Shipping an UNSIGNED exe."
+        run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. The exe is UNSIGNED, so only a dry run can finish: nothing unsigned is released."
 
       # CycloneDX SBOM of the NuGet dependency graph (TDPdf.csproj, with the vendored PdfSharpCore project reference).
       # Pinned tool version. The native payloads (PDFium, DjVuLibre, Little CMS, Tesseract) are not NuGet packages and

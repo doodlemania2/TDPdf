@@ -6,10 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 
 ## [Unreleased]
 
+## [3.1.0.0] - 2026-12-25
+
 Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's own code.
 
 ### Security and privacy
 
+- Redact Matches finds text in fonts that do not report a letter size, and tells you which pages it could not search. Words redacted in such a font are also cleaned from bookmarks and links.
+- Redaction is refused, with the page named, when part of a marked page cannot be read, so a file is not saved looking redacted when it is not.
+- Adding a damaged, protected PDF from the page list no longer removes its protection.
 - Redacting part of a scanned picture inside a stamp or grouped drawing keeps the rest of the picture, and TDPdf asks before turning the page into an image. A stamp it cannot read is no longer removed without asking.
 - Search and Redact Matches find Hebrew and Arabic words however the PDF stores them, and bookmark titles are cleaned the same way.
 - Temporary copies are removed as soon as they are replaced, and the next time TDPdf starts after a crash.
@@ -25,12 +30,14 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 
 ### Changed
 
+- TDPdf asks tdpdf.com, instead of GitHub, whether a newer version is available. The request still carries nothing about you.
 - **Command line:** a command refuses to write over a file it is reading (exit code 2), and `--split` keeps existing files (exit code 1) unless `--overwrite` is given.
 - Pressing Enter no longer confirms a prompt that deletes, discards or overwrites something, and Esc closes every dialog.
 - Files made by splitting or extracting pages no longer show a digital signature from the original, which could not be valid for part of a file.
 
 ### Fixed
 
+- Moving a converted book, a new document or a recovered file to another window no longer saves it to a temporary file: Save now asks where to keep it.
 - Merging, splitting or duplicating pages with form fields keeps every field's own value, so typing in one copy no longer changes another.
 - Merge and the command line accept damaged PDFs that TDPdf can repair, leave the original unchanged, and refuse a file when part of its content cannot be recovered, naming the pages.
 - Page labels such as iii or A-4 stay with their pages when pages are inserted, deleted, moved, merged or extracted.
@@ -1571,7 +1578,8 @@ First release under the **TDPdf** identity, maintained by **The Doodle Project, 
 
 _Historical entries to be backfilled._
 
-[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.1.0...HEAD
+[Unreleased]: https://github.com/The-Doodle-Project/TDPdf/compare/v3.1.0.0...HEAD
+[3.1.0.0]: https://github.com/The-Doodle-Project/TDPdf/compare/v3.0.1.0...v3.1.0.0
 [3.0.1.0]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.1...v3.0.1.0
 [3.0.0.1]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.0...v3.0.0.1
 [3.0.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.3.0.0...v3.0.0.0

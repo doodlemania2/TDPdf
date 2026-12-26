@@ -65,7 +65,7 @@ The stages, in order (`build/ci/forgejo_release.py` does 1 and 2; `--self-test` 
 
 | Secret or variable | Enables | If absent |
 |---|---|---|
-| variables `SIGN_TENANT_ID`, `SIGN_CLIENT_ID` (no secret: OIDC bridge) | Azure Artifact Signing — the publicly-trusted signature the Store, the fleet and the public release require | **unsigned exe**, with a warning; Forgejo release only |
+| variables `SIGN_TENANT_ID`, `SIGN_CLIENT_ID` (no secret: OIDC bridge) | Azure Artifact Signing — the publicly-trusted signature the Store, the fleet and the public release require | **unsigned exe**: only a dry run can finish, a real run stops before creating anything |
 | variables `MSSTORE_*` (no secret: OIDC bridge) | Store listing repointed at the new exe | Store step skipped |
 | `FLEET_DISPATCH_TOKEN` (a Forgejo token) | starts `deploy.yml` on `doodlemania2/tdpdf-fleet` (Forgejo API `workflow_dispatch`, input `tag`), so Intune updates at once | the fleet's scheduled check deploys it eventually |
 | `TDPDF_RELEASES_WRITE`, else `RELEASE_DISPATCH_TOKEN`, else the job token | creating the Forgejo release and downloading its files (release and alarm) | the run fails before creating anything |

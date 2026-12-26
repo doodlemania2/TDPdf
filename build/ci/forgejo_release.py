@@ -280,8 +280,10 @@ def publish(fj, tag, sha, notes_file, dist, signed, dry_run):
     mine = [r for r in releases if r["tag_name"] == tag]
     live = [r for r in mine if not r["draft"]]
     drafts = [r for r in mine if r["draft"]]
-    if live and not signed:
-        raise Failure(f"{tag} is already published; an unsigned build may not replace it")
+    if not signed and not dry_run:
+        # tdpdf-fleet, the Store and the public release all refuse an unsigned exe, and a published
+        # release without storage would stop the site's builds.
+        raise Failure(f"{tag}: the exe is unsigned, so it is not released")
     if dry_run:
         state = "replace the files of the published release" if live else (
             "reuse the leftover draft" if drafts else "create a draft, fill it, then publish it")
@@ -677,6 +679,11 @@ def self_test():
         deletes = [x for x in state["log"] if x.startswith("DELETE")]
         ok("already published: the checksum list is removed first", deletes[0].endswith(f"/{replaced_sums_id(deletes)}"))
         ok("already published: an unsigned build may not replace it", "unsigned" in (run(newer, signed=False) or ""))
+        reset()
+        ok("an unsigned build creates nothing", "unsigned" in (run(dist, signed=False) or "") and not state["releases"])
+        ok("an unsigned build can be rehearsed", run(dist, signed=False, dry=True) is None and not state["releases"])
+        reset()
+        run(newer)
         ok("tag push check: refuses a published release",
            "already exists" in (quietly(check, Forgejo(base, "o/r", "good"), tag) or ""))
 

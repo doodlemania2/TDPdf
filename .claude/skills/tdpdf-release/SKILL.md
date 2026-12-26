@@ -91,8 +91,8 @@ which copies the files again. Until storage is complete GitHub publishes nothing
 
 - Azure Artifact Signing, account `tdp`, profile `TDPCertProfile`, via Jsign. Secrets `SIGN_TENANT_ID`,
   `SIGN_CLIENT_ID` are variables; the Azure sign-in is OIDC with no client secret.
-- Without them the exe is **unsigned**, with a warning; storage, Intune, the Store and the public release are
-  skipped (all need a publicly trusted signature). Never ship that as a real release: fix it and redo the run.
+- Without them the exe is **unsigned** and only a dry run can finish; a real run stops before it creates a
+  release. Fix the variables and redo the run.
 - Do not add `--tsaurl`; the service timestamps the signature itself.
 
 Verify: the summary says `Signed | yes`, and the release has the exe, source zip, notices, SBOM and

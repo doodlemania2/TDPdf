@@ -15,8 +15,8 @@ disagree, the source describes what TDPdf does, and this page needs fixing.
   public checkout of this repository is in that state.
 - **You can turn reporting off** in **Settings → Privacy → "Send anonymous usage and crash
   reports"**, or for the whole device with `TDPdf.exe /clear-telemetry`.
-- **One check runs whether reporting is on or off:** twice a day TDPdf asks tdpdf.com whether a newer
-  version has been released. The request carries nothing about you. See
+- **One check runs whether reporting is on or off:** twice a day TDPdf asks tdpdf.com (GitHub, up to version 3.0.1.0)
+  whether a newer version has been released. The request carries nothing about you. See
   *[Checking for updates](#checking-for-updates)*.
 
 ## Two independent switches
@@ -109,6 +109,7 @@ consider when deciding whether to enable reporting.
 Twice a day, TDPdf asks tdpdf.com, the TDPdf website, whether a newer version of TDPdf has been
 released. It is an HTTPS request for one small public file, `https://tdpdf.com/version.json`. It is
 the **only** network request TDPdf makes on its own, and it runs whatever your reporting setting is.
+TDPdf 3.0.1.0 and earlier ask GitHub's public releases listing instead, in the same way.
 
 **The request says nothing about you.** It carries no identifier, no document information and no
 machine name. It doesn't include your version number either: TDPdf downloads the latest public
