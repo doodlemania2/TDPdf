@@ -155,7 +155,8 @@ namespace TDPdf
                 // Same reason as the identity block below: a crop reload's DisplayPath is the
                 // "tdpdf_crop_<digits>.pdf" working file, which must not become the tab's name.
                 // A copy handed over by another window shows the name the document had there.
-                bool handed = !internalReload && WindowHandover.IsHandedCopy(result.DisplayPath);
+                bool handed = !internalReload && (WindowHandover.IsHandedCopy(result.DisplayPath) || _handedNames.ContainsKey(result.DisplayPath));
+                if (!internalReload) _ctx.OpenedFrom = result.DisplayPath;
                 if (!internalReload) SetDisplayName(handed ? HandedName(result.DisplayPath) : System.IO.Path.GetFileName(result.DisplayPath));
                 // A genuinely different document in this tab starts from the depth default again — the
                 // sticky OUTLINES expansion belongs to the file that was open, not to the tab. An
@@ -1048,7 +1049,8 @@ namespace TDPdf
                     {
                         await OpenInTabAsync(file);
                         bool ok = failures.Count == before && _ctx.Doc is not null
-                                  && (TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, file) || IsBookPath(file));
+                                  && (TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, file)
+                                      || TDPdf.Services.FilePathPolicy.SamePath(_ctx.OpenedFrom, file) || IsBookPath(file));
                         if (ok) opened++;
                     }
                     catch (Exception ex)

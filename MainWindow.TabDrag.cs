@@ -218,9 +218,10 @@ namespace TDPdf
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 Activate();
                 var before = _tabs.Select(t => t.Doc).OfType<object>().ToHashSet();
-                if (name is not null) _handedNames[path] = name;
+                // A TDPdf up to 3.0.1.0 hands over its working file itself, with no name.
+                if (WindowHandover.IsWorkingPath(path)) _handedNames[path] = name ?? "Untitled.pdf";
                 await OpenInTabAsync(path);
-                bool ok = WindowHandover.OpenedNewDocument(before, _tabs.Select(t => (object?)t.Doc));
+                bool ok = WindowHandover.OpenedNewDocument(before, _tabs.Select(t => ((object?)t.Doc, t.OpenedFrom)), path);
                 if (!ok) op.Fail();
                 return ok;
             }

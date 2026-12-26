@@ -667,8 +667,7 @@ namespace TDPdf.Services
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
                                 // One bad page must not hide the others' matches, nor go unmentioned.
-                                gaps[pi] = SearchGap.Unreadable;
-                                continue;
+                                read = ([], SearchGap.Unreadable);
                             }
                             long n = read.Words.Sum(w => (long)w.Letters.Count);
                             if (Interlocked.Add(ref _letters, n) > MaxCachedLetters) Interlocked.Add(ref _letters, -n);

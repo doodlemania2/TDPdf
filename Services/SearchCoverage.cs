@@ -21,8 +21,9 @@ namespace TDPdf.Services
     /// </summary>
     internal static class SearchCoverage
     {
-        // A side thinner than this share of the letter's size is a font that did not say, not a thin glyph.
-        private const double MissingSide = 0.05;
+        // A side thinner than this share of the letter's size is a font that did not say. Real glyphs are thin
+        // too (a dash or underscore is 3.6% to 5% high), and a made-up box there would mark the lines around it.
+        private const double MissingSide = 0.005;
         private const double SmallestSize = 0.5;   // points; below this there is no telling where it is
         private const double Ascent = 1.0, Descent = 0.3, NoAdvanceWidth = 0.7;
         private const int MaxListedRanges = 30;
@@ -123,8 +124,15 @@ namespace TDPdf.Services
         }
 
         /// <summary>The short note after a search's match count; empty when every page was searched.</summary>
-        internal static string Note(IReadOnlyDictionary<int, SearchGap> gaps) =>
-            gaps.Count == 0 ? "" : $"Could not fully search {Pages(gaps.Keys)}";
+        internal static string Note(IReadOnlyDictionary<int, SearchGap> gaps)
+        {
+            var noText = gaps.Where(g => g.Value == SearchGap.NoText).Select(g => g.Key).ToList();
+            var partly = gaps.Where(g => g.Value != SearchGap.NoText).Select(g => g.Key).ToList();
+            var notes = new List<string>();
+            if (noText.Count > 0) notes.Add($"No searchable text on {Pages(noText)}");
+            if (partly.Count > 0) notes.Add($"Could not fully search {Pages(partly)}");
+            return string.Join(". ", notes);
+        }
 
         /// <summary>
         /// What "Redact matches" has to tell the user, or null when nothing was missed.

@@ -1631,6 +1631,10 @@ namespace TDPdf
             // silently overwriting the temp copy.
             public bool IsUntitled;
 
+            // The path this document was opened from, whatever became of it: a repaired or decrypted copy
+            // works from another file, and a working file has no OriginalPath.
+            public string? OpenedFrom;
+
             // Which OUTLINES nodes this document has expanded, keyed by index path ("2/0/1", the ghost
             // add-row excluded). Per-tab and not per-app: it dies with the tab, so it can neither leak
             // between documents nor grow past this document's own bookmark count. Paths rather than
@@ -4963,6 +4967,17 @@ namespace TDPdf
         private void RedactAllSearchMatches()
         {
             if (_doc is null || _currentFile is null) { SetStatus("Redact: no document open"); return; }
+            if (_ctx.SearchGaps.Pages is not null && _ctx.SearchGaps.File != _currentFile)
+            {
+                // The matches belong to the document as it was: pages may have moved or changed since.
+                ClearSearchHighlights();
+                _allSearchRects.Clear();
+                _searchResultPages.Clear();
+                _ctx.SearchGaps = default;
+                UpdateSearchRedactState();
+                SetStatus("Redact: the document changed since the search. Search again first");
+                return;
+            }
             var gaps = CurrentSearchGaps();
             if (_allSearchRects.Count == 0 && gaps.Count == 0) { SetStatus("Redact: search for something first"); return; }
 

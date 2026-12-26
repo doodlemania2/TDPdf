@@ -114,10 +114,12 @@ namespace TDPdf.Services
         }
 
         /// <summary>
-        /// Whether an import really added a document. A failed open leaves the tab that was there, which
-        /// must not be taken for the new one: the sender closes its tab on that answer.
+        /// Whether an import really added the document at <paramref name="path"/>. A failed open leaves the tab
+        /// that was there, and another file can open meanwhile. Neither may be taken for it: the sender closes
+        /// its tab on that answer.
         /// </summary>
-        internal static bool OpenedNewDocument(IReadOnlyCollection<object> before, IEnumerable<object?> after) =>
-            after.Any(d => d is not null && !before.Contains(d));
+        internal static bool OpenedNewDocument(
+            IReadOnlyCollection<object> before, IEnumerable<(object? Document, string? OpenedFrom)> after, string path) =>
+            after.Any(t => t.Document is not null && !before.Contains(t.Document) && FilePathPolicy.SamePath(t.OpenedFrom, path));
     }
 }

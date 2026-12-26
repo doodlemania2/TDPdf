@@ -1236,8 +1236,8 @@ namespace TDPdf
             string name = System.IO.Path.GetFileName(path);
             void SayProtected() => TdpDialog.Show(this,
                 $"\"{name}\" could not be appended.\n\n" +
-                "It is password protected or restricted, or TDPdf could not tell. TDPdf does not repair such a file, " +
-                "because the repaired copy would lose that protection. The original file is not changed.",
+                "It is password protected or restricted, or TDPdf could not tell. " +
+                "Its pages would lose that protection here. The original file is not changed.",
                 "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
             if (await Task.Run(() => TDPdf.Services.PdfEncryptionScan.SourceMayBeProtected(path))) { SayProtected(); return; }
 

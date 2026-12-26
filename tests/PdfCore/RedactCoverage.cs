@@ -16,6 +16,47 @@ internal static class RedactCoverage
         UnreadableText(Check, tmp);
         UnwalkableResources(Check, tmp);
         RemovedWordsOfFlatFonts(Check, tmp);
+        ThinGlyphs(Check, tmp);
+    }
+
+    /// <summary>A dash or an underscore is a thin glyph, not one without a height: only it is under the mark.</summary>
+    private static void ThinGlyphs(Action<string, bool, string> Check, string tmp)
+    {
+        static int Times(RawPdf p) => p.Add("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>");
+        (PdfRedaction.Result Result, string Left) Redact(string name, string content, string query)
+        {
+            string src = Path.Combine(tmp, $"thin-{name}.pdf"), dest = Path.Combine(tmp, $"thin-{name}-out.pdf");
+            Write(src, Times, content);
+            if (File.Exists(dest)) File.Delete(dest);
+            List<PdfiumInterop.PdfRect> marks;
+            using (var pig = UglyToad.PdfPig.PdfDocument.Open(src))
+                marks = PdfTextSearch.Flatten(PdfTextSearch.FindMatches(pig.GetPage(1), query))
+                    .Select(r => new PdfiumInterop.PdfRect(r.left, r.bottom, r.right, r.top)).ToList();
+            if (marks.Count == 0) return (new PdfRedaction.Result { Error = "no match" }, "");
+            var res = PdfRedaction.Apply(src, dest, new PdfRedaction.Request
+            {
+                RectsByPage = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> { [0] = marks },
+            });
+            if (!res.Ok) return (res, "");
+            using var after = UglyToad.PdfPig.PdfDocument.Open(dest);
+            return (res, after.GetPage(1).Text);
+        }
+
+        foreach (var (dash, code) in new[] { ("\u2013", "\\226"), ("\u2014", "\\227"), ("-", "-"), ("_", "_") })
+        {
+            // Word's single spacing at 12 points, each line its own text object.
+            var (res, left) = Redact("dash" + code.Length + (int)dash[0],
+                $"BT /F1 12 Tf 72 700 Td (The line above) Tj ET BT /F1 12 Tf 72 686.2 Td (4471{code}9920) Tj ET BT /F1 12 Tf 72 672.4 Td (and the line below) Tj ET",
+                $"4471{dash}9920");
+            Check($"thin: redacting 4471{dash}9920 keeps the lines above and below",
+                  res.Ok && left.Contains("above") && left.Contains("below") && !left.Contains("4471"), res.Error ?? left);
+        }
+        foreach (int size in new[] { 9, 10, 11, 12, 13, 14 })
+        {
+            var (res, left) = Redact("rule" + size,
+                $"BT /F1 {size} Tf 110 700 Td (____________________) Tj ET BT /F1 {size - 1} Tf 114 701.5 Td (Jane Roe) Tj ET", "Jane Roe");
+            Check($"thin: a value typed on a {size} point underscore rule can be redacted", res.Ok && !left.Contains("Jane"), res.Error ?? left);
+        }
     }
 
     /// <summary>
@@ -190,7 +231,7 @@ internal static class RedactCoverage
         Check("warning: nothing missed, nothing said",
               SearchCoverage.Warning(new Dictionary<int, SearchGap>(), Array.Empty<int>()) is null
               && SearchCoverage.Note(new Dictionary<int, SearchGap>()) == "", "");
-        Check("note: the pages are named", SearchCoverage.Note(gaps) == "Could not fully search pages 2, 4-5, 7",
+        Check("note: the pages are named", SearchCoverage.Note(gaps) == "No searchable text on page 2. Could not fully search pages 4-5, 7",
               SearchCoverage.Note(gaps));
     }
 

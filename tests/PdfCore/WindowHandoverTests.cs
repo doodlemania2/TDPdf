@@ -80,9 +80,11 @@ internal static class WindowHandoverTests
 
         // Whether the receiving window really took the document.
         object first = new(), second = new();
-        Check("a new document means it arrived", WindowHandover.OpenedNewDocument([first], [first, second]), "");
+        Check("a new document means it arrived", WindowHandover.OpenedNewDocument([first], [(first, mine), (second, handed)], handed), "");
         Check("the tab that was already there does not (failed open, cancelled password)",
-            !WindowHandover.OpenedNewDocument([first], [first]) && !WindowHandover.OpenedNewDocument([], [null]), "");
+            !WindowHandover.OpenedNewDocument([first], [(first, handed)], handed) && !WindowHandover.OpenedNewDocument([], [(null, handed)], handed), "");
+        Check("another file that opened meanwhile is not taken for it",
+            !WindowHandover.OpenedNewDocument([first], [(first, null), (second, mine)], handed), "");
 
         // A protected file is open from a decrypted copy, but what is handed over is the file itself.
         string decrypted = TempFilePolicy.NewPath("dec", temp);
