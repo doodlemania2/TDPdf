@@ -5,6 +5,7 @@ TDPdf releases live on Forgejo (private). This is everything CI does with them, 
     forgejo_release.py check    --tag v1.2.3.4                     may a tag push release this tag?
     forgejo_release.py stage    --tag T --sha SHA --notes F --dist D [--signed] [--dry-run]   fill the draft
     forgejo_release.py publish  --tag T --sha SHA --notes F --dist D [--signed]                publish it
+    forgejo_release.py finish   --tag T                            publish the complete draft of a failed run
     forgejo_release.py download [--tag T] --dest D                 no --tag: the highest published version
     forgejo_release.py mirror   --tag T --dir D [--dry-run]        copy a release's files to Azure storage
     forgejo_release.py alarm                                       tell ntfy when the newest release is missing on GitHub
@@ -336,6 +337,32 @@ def publish(fj, tag, sha, notes_file, dist, signed, dry_run, stage):
     print(f"Published {tag}: {fj.server}/{fj.repo}/releases/tag/{tag}")
 
 
+def finish(fj, tag, base=BLOB_BASE):
+    """
+    Publishes the draft a run left behind after it had filled storage. GitHub publishes from storage alone, so
+    signing the version again would put two different programs out under one number.
+    """
+    check_tag(tag)
+    mine = [r for r in fj.releases() if r["tag_name"] == tag]
+    if len(mine) != 1 or not mine[0]["draft"]:
+        raise Failure(f"{tag} is not exactly one draft: nothing to finish")
+    assets = {a["name"]: a for a in mine[0].get("assets") or []}
+    if sorted(assets) != sorted(required_files(tag)):
+        raise Failure(f"the draft for {tag} is not complete: {sorted(assets)}")
+    sums = fj.fetch(assets[SUMS])
+    code, public = http("GET", f"{base}/{tag}/{SUMS}")
+    if code != 200 or public != sums:
+        raise Failure(f"storage does not hold the files of this draft (HTTP {code}); run release.yml again instead")
+    listed = parse_sums(sums.decode("utf-8"))
+    if sorted(listed) != sorted(n for n in assets if n != SUMS):
+        raise Failure(f"{SUMS} of the draft does not list exactly the other files")
+    for name, want in listed.items():
+        if hashlib.sha256(fj.fetch(assets[name])).hexdigest() != want:
+            raise Failure(f"{name} of the draft does not match {SUMS}")
+    fj.send("PATCH", f"/releases/{mine[0]['id']}", "publish the release", {"draft": False})
+    print(f"Published {tag}, with the files storage already had.")
+
+
 def download(fj, tag, dest):
     """The release's files, checked against its SHA256SUMS.txt. Returns the tag."""
     if tag:
@@ -454,8 +481,8 @@ def alarm(fj, ntfy_url, now=None, base=PUBLIC_FILES):
     try:
         code, _ = http("POST", ntfy_url, {"Title": f"TDPdf {tag} is not public on GitHub", "Priority": "high"},
                        text.encode(), timeout=20)
-    except (Failure, ValueError):
-        code = 0  # not the error's own text: it holds the address, which is a secret
+    except Exception:  # whatever it is: its text can hold the address, which is a secret
+        code = 0
     if not 200 <= code < 300:
         raise Failure(f"{tag} is not public on GitHub, and ntfy did not take the alarm (HTTP {code})")
     body = (release.get("body") or "").rstrip()
@@ -470,7 +497,7 @@ def output(**values):
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["check", "stage", "publish", "download", "mirror", "alarm"])
+    p.add_argument("command", choices=["check", "stage", "publish", "finish", "download", "mirror", "alarm"])
     p.add_argument("--tag", default="")
     p.add_argument("--sha")
     p.add_argument("--notes")
@@ -489,6 +516,8 @@ def main(argv):
         check(fj, a.tag)
     elif a.command in ("stage", "publish"):
         publish(fj, a.tag, a.sha, a.notes, a.dist, a.signed, a.dry_run, a.command == "stage")
+    elif a.command == "finish":
+        finish(fj, a.tag)
     elif a.command == "alarm":
         alarm(fj, env("NTFY_URL", ""))
     else:
@@ -819,6 +848,8 @@ def self_test():
         failed, _ = look(5)
         ok("alarm: a message that was not taken fails the run and is not marked as sent",
            "ntfy" in (failed or "") and "/ntfy" not in failed and ALARM_MARKER not in state["releases"][0]["body"])
+        failed, _ = look(5, f"{base}/nt fy-secret")
+        ok("alarm: a malformed address fails without being shown", "ntfy did not take" in (failed or "") and "secret" not in failed)
         state["ntfy"] = 200
         ok("alarm: a release without the exe is missing", look(5) == (None, 1) and tag in state["posted"][-1][0])
         ok("alarm: once per release", look(50) == (None, 0) and state["releases"][0]["body"].startswith("Notes."))
@@ -838,6 +869,15 @@ def self_test():
         state["corrupt"] = f"TDPdf-{tag}-win-x64.exe"
         ok("mirror read-back differs: fails, no checksum list",
            "did not come back" in (quietly(mirror, tag, dist, "az", blob) or "") and key + SUMS not in state["blobs"])
+        reset()
+        fj = Forgejo(base, "o/r", "good")
+        quietly(publish, fj, tag, "abc", notes, dist, True, False, True)
+        ok("finish: refused while storage lacks the files", "storage" in (quietly(finish, fj, tag, blob) or "") and only()["draft"])
+        quietly(mirror, tag, newer, "az", blob)
+        ok("finish: refused when storage holds other files", "storage" in (quietly(finish, fj, tag, blob) or "") and only()["draft"])
+        quietly(mirror, tag, dist, "az", blob)
+        ok("finish: publishes the draft that storage holds", quietly(finish, fj, tag, blob) is None and not only()["draft"])
+        ok("finish: refused once published", "nothing to finish" in (quietly(finish, fj, tag, blob) or ""))
         reset()
         ok("mirror dry run: no request at all",
            quietly(mirror, tag, dist, "az", blob, True) is None and not state["log"])

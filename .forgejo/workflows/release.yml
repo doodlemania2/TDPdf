@@ -484,10 +484,14 @@ jobs:
         if: env.DRY_RUN != 'true' && env.HAS_STORE == 'true' && steps.sign.outputs.signed != 'true'
         run: echo "::warning::Store submission skipped. This build is not signed by Azure Artifact Signing, and the Store requires a publicly-trusted signature for EXE/MSI listings."
 
+      - name: Say how to finish a release that was not published
+        if: failure() && steps.azure.outcome == 'success' && steps.forgejo.outcome == 'failure'
+        run: echo "::error::$TAG is in storage, so GitHub will publish it, but it is not published on Forgejo. For a first release, run store.yml for the tag with finish_draft=true. Do not re-run this workflow, which would sign different files under the same version."
+
       - name: Fail if the release did not reach storage
         if: env.DRY_RUN != 'true' && steps.azure.outcome == 'failure'
         run: |
-          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Run store.yml for the tag: it copies the same files. Re-running this workflow would sign and publish different ones."
+          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Run store.yml for the tag (skip_store=true leaves the Store alone): it copies the same files. Re-running this workflow would sign and publish different ones."
           exit 1
 
       - name: Summary

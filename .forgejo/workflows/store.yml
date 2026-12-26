@@ -22,6 +22,14 @@ on:
         description: "true = verify the release files and read the Store submission, change nothing (no storage copy, no submit)"
         required: false
         default: "false"
+      skip_store:
+        description: "true = only copy the release files to storage, leave the Store alone"
+        required: false
+        default: "false"
+      finish_draft:
+        description: "true = first publish the Forgejo draft of a release run that failed after it had filled storage"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -49,6 +57,16 @@ jobs:
           sparse-checkout: |
             build/ci
             build/store
+      # Publishes the same signed files, so no second build goes out under this version. The script
+      # refuses unless the draft is complete and storage holds exactly its files.
+      - name: Publish the draft a failed run left
+        if: github.event.inputs.finish_draft == 'true' && env.DRY_RUN != 'true'
+        env:
+          FORGEJO_SERVER: ${{ github.server_url }}
+          FORGEJO_REPO: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_WRITE || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
+        run: python3 -I build/ci/forgejo_release.py finish --tag "$TAG"
+
       # The release is private on Forgejo. Downloading a release file needs more than the job token
       # may have (files come from web routes), hence the secrets first.
       - name: Download and verify the release
@@ -75,6 +93,7 @@ jobs:
           AZURE_STORAGE_TOKEN="$TOKEN" python3 -I build/ci/forgejo_release.py mirror --tag "$TAG" --dir dist
 
       - name: Repoint the Store listing and submit
+        if: github.event.inputs.skip_store != 'true'
         env:
           # No client secret: publish-store.py mints its own assertion through the OIDC bridge.
           MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
