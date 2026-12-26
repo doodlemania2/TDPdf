@@ -1,0 +1,191 @@
+using TDPdf.Services;
+
+/// <summary>
+/// Redaction must never miss text or a page without saying so: fonts that report no letter height
+/// or width.
+/// </summary>
+internal static class RedactCoverage
+{
+    public static void Run(Action<string, bool, string> Check, string tmp)
+    {
+        Console.WriteLine("\nRedaction coverage: letters with no height or width");
+        DegenerateLetters(Check, tmp);
+        Boxes(Check);
+        SearchGaps(Check, tmp);
+    }
+
+    private const string Unicode =
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def " +
+        "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041> <42> <0042> endbfchar " +
+        "endcmap CMapName currentdict /CMap defineresource pop end end";
+
+    /// <summary>A Type3 font that draws real boxes and declares a flat FontBBox.</summary>
+    private static int FlatType3(RawPdf pdf, string widths = "600 600")
+    {
+        int map = pdf.Stream("", Unicode);
+        int glyph = pdf.Stream("", "600 0 d0 50 0 500 700 re f");
+        return pdf.Add("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 0] /FontMatrix [.001 0 0 .001 0 0] " +
+                       $"/CharProcs << /a {glyph} 0 R /b {glyph} 0 R >> /Encoding << /Differences [65 /a /b] >> " +
+                       $"/FirstChar 65 /LastChar 66 /Widths [{widths}] /ToUnicode {map} 0 R >>");
+    }
+
+    /// <summary>A font with no program, no heights and no widths.</summary>
+    private static int Flat(RawPdf pdf)
+    {
+        int map = pdf.Stream("", Unicode);
+        int descriptor = pdf.Add("<< /Type /FontDescriptor /FontName /NoHeight /Flags 33 /FontBBox [0 0 0 0] /ItalicAngle 0 /StemV 80 >>");
+        return pdf.Add("<< /Type /Font /Subtype /TrueType /BaseFont /NoHeight /FirstChar 65 /LastChar 66 " +
+                       $"/FontDescriptor {descriptor} 0 R /Widths [0 0] /ToUnicode {map} 0 R >>");
+    }
+
+    internal static void Write(string path, Func<RawPdf, int> font, string content, int rotate = 0)
+    {
+        var pdf = new RawPdf();
+        int f = font(pdf);
+        int c = pdf.Stream("", content);
+        pdf.Save(path, $"/MediaBox [0 0 600 800] /Rotate {rotate} /Resources << /Font << /F1 {f} 0 R >> >> /Contents {c} 0 R");
+    }
+
+    private static void DegenerateLetters(Action<string, bool, string> Check, string tmp)
+    {
+        const string straight = "BT /F1 12 Tf 100 600 Td (ABAB) Tj ET";
+        var cases = new (string Name, Func<RawPdf, int> Font, string Content)[]
+        {
+            ("flat Type3", p => FlatType3(p), straight),
+            ("flat Type3, no widths", p => FlatType3(p, "0 0"), straight),
+            ("no height and no width", Flat, straight),
+            ("flat Type3, turned text", p => FlatType3(p), "BT /F1 12 Tf 0 1 -1 0 100 600 Tm (ABAB) Tj ET"),
+        };
+        int n = 0;
+        foreach (var (name, font, content) in cases)
+            foreach (int rotate in new[] { 0, 90, 180, 270 })
+            {
+                string label = $"{name}, /Rotate {rotate}";
+                string src = Path.Combine(tmp, $"cover-{n}.pdf"), dest = Path.Combine(tmp, $"cover-{n++}-out.pdf");
+                Write(src, font, content, rotate);
+                if (File.Exists(dest)) File.Delete(dest);
+
+                List<PdfTextSearch.Match> matches;
+                using (var pig = UglyToad.PdfPig.PdfDocument.Open(src))
+                    matches = PdfTextSearch.FindMatches(pig.GetPage(1), "abab");
+                Check($"{label}: the word is found", matches.Count == 1, $"{matches.Count} matches");
+                if (matches.Count != 1) continue;
+
+                using var sharp = PdfSharpCore.Pdf.IO.PdfReader.Open(src, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.Import);
+                var marks = matches[0].Boxes.Select(b => PdfPageGeometry.TextFrameToPdf(sharp.Pages[0], b)).ToList();
+                // The first glyph is drawn from 0.6 to 6.6 along the line and 0 to 8.4 across it.
+                bool turned = content.Contains("0 1 -1 0");
+                var ink = turned ? new PdfiumInterop.PdfRect(91.6, 600.6, 100, 606.6)
+                                 : new PdfiumInterop.PdfRect(100.6, 600, 106.6, 608.4);
+                if (name.StartsWith("flat"))
+                    Check($"{label}: the mark covers the glyph that shows",
+                          marks.Any(m => m.Contains(ink.Left, ink.Bottom, ink.Right, ink.Top)),
+                          string.Join(" ", marks));
+
+                var res = PdfRedaction.Apply(src, dest, new PdfRedaction.Request
+                {
+                    RectsByPage = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> { [0] = marks },
+                });
+                bool gone = false;
+                if (res.Ok)
+                    using (var pig = UglyToad.PdfPig.PdfDocument.Open(dest)) gone = pig.GetPage(1).Text.Trim().Length == 0;
+                Check($"{label}: redacting removes the text", res.Ok && gone, res.Error ?? "text left");
+            }
+    }
+
+    private static void Boxes(Action<string, bool, string> Check)
+    {
+        var glyph = (10.0, 10.0, 16.0, 18.0);
+        Check("box: a usable glyph box is kept as it is",
+              SearchCoverage.Box(glyph, (10, 10), (17, 10), (0, 8), 12) == glyph, "");
+
+        var flat = SearchCoverage.Box((10, 10, 16, 10), (10, 10), (17, 10), (0, 0), 12);
+        Check("box: no height is filled from the size, below and above the baseline",
+              flat is { } f && f.Left <= 10 && f.Right >= 16 && f.Bottom <= 7 && f.Top >= 22, $"{flat}");
+        var narrow = SearchCoverage.Box((10, 10, 10, 22), (10, 10), (10, 10), (0, 12), 12);
+        Check("box: no width gets one, to the right of an upright glyph",
+              narrow is { } w && w.Right >= 18 && w.Left <= 10, $"{narrow}");
+        var turned = SearchCoverage.Box((10, 10, 10, 10), (10, 10), (10, 17), (0, 0), 12);
+        Check("box: text running up the page is measured across it",
+              turned is { } t && t.Left <= -2 && t.Right >= 13 && t.Top >= 17, $"{turned}");
+        var mirrored = SearchCoverage.Box((10, 10, 16, 10), (10, 10), (17, 10), (0, -0.01), 12);
+        Check("box: the glyph's own up side wins", mirrored is { } m && m.Bottom <= -2 && m.Top >= 13, $"{mirrored}");
+        var square = SearchCoverage.Box((10, 10, 10, 10), (10, 10), (10, 10), (0, 0), 12);
+        Check("box: with no direction at all, the square round the origin", square == (-2, -2, 22, 22), $"{square}");
+        Check("box: no size and no box is nowhere", SearchCoverage.Box((10, 10, 10, 10), (10, 10), (10, 10), (0, 0), 0) is null, "");
+        Check("box: a box that is not a number is rebuilt",
+              SearchCoverage.Box((double.NaN, 0, 0, 0), (10, 10), (17, 10), (0, 0), 12) is { Left: 10 }, "");
+        Check("box: an origin that is not a number is nowhere",
+              SearchCoverage.Box((0, 0, 0, 0), (double.NaN, 10), (17, 10), (0, 0), 12) is null, "");
+
+        Check("characters: none, a replacement character and a control character do not count",
+              SearchCoverage.HasNoCharacters("") && SearchCoverage.HasNoCharacters("\uFFFD")
+              && SearchCoverage.HasNoCharacters("\u0001") && !SearchCoverage.HasNoCharacters("a")
+              && !SearchCoverage.HasNoCharacters("\t"), "");
+
+        Check("pages: one, a run and a list", SearchCoverage.Pages(new[] { 2 }) == "page 3"
+              && SearchCoverage.Pages(new[] { 6, 0, 1, 2, 2 }) == "pages 1-3, 7", SearchCoverage.Pages(new[] { 6, 0, 1, 2 }));
+        string many = SearchCoverage.Pages(Enumerable.Range(0, 100).Select(i => i * 2));
+        Check("pages: a very long list is cut and counted", many.EndsWith("59 and 70 more"), many);
+    }
+
+    private static void SearchGaps(Action<string, bool, string> Check, string tmp)
+    {
+        var pdf = new RawPdf();
+        int font = FlatType3(pdf), unplaced = Flat(pdf);
+        string res = $"/MediaBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R /F2 {unplaced} 0 R >> >>";
+        int Content(string s) => pdf.Stream("", s);
+        int words = Content("BT /F1 12 Tf 100 600 Td (ABAB) Tj ET");
+        int scan = Content("0 0 0 rg 100 600 200 100 re f");
+        int blank = Content("q Q");
+        int sizeless = Content("BT /F1 12 Tf 100 600 Td (ABAB) Tj ET BT /F1 0 Tf 100 500 Td (AB) Tj ET");
+        int noCharacters = Content("BT /F1 12 Tf 100 600 Td (ABAB) Tj <00> Tj ET");
+        string src = Path.Combine(tmp, "cover-gaps.pdf");
+        pdf.Save(src, new[] { words, scan, blank, sizeless, noCharacters }.Select(c => $"{res} /Contents {c} 0 R").ToArray());
+
+        var outcome = PdfTextSearch.Index.For(null, src).Search("abab", CancellationToken.None);
+        string got = string.Join(" ", outcome.Gaps.OrderBy(g => g.Key).Select(g => $"{g.Key + 1}:{g.Value}"));
+        Check("gaps: the page with only a drawing and the pages with unplaceable text are named, no other",
+              got == "2:NoText 4:Unlocatable 5:Unlocatable", got);
+        Check("gaps: the matches on those pages are still found", string.Join(",", outcome.Pages) == "0,3,4",
+              string.Join(",", outcome.Pages));
+        var again = PdfTextSearch.Index.For(null, src);
+        again.Search("zz", CancellationToken.None);
+        Check("gaps: a cached page keeps its gap", again.Search("abab", CancellationToken.None).Gaps.Count == 3, "");
+
+        WriteUnreadable(Path.Combine(tmp, "cover-unreadable.pdf"));
+        outcome = PdfTextSearch.Index.For(null, Path.Combine(tmp, "cover-unreadable.pdf")).Search("abab", CancellationToken.None);
+        Check("gaps: a page that cannot be read is named and the next one is still searched",
+              outcome.Gaps.TryGetValue(0, out var g0) && g0 == SearchGap.Unreadable && outcome.Pages.SequenceEqual(new[] { 1 }),
+              $"{outcome.Gaps.Count} gaps, pages {string.Join(",", outcome.Pages)}");
+
+        var gaps = new Dictionary<int, SearchGap>
+        {
+            [1] = SearchGap.NoText, [3] = SearchGap.Unlocatable, [4] = SearchGap.Unlocatable, [6] = SearchGap.Unreadable,
+        };
+        string warning = SearchCoverage.Warning(gaps, new[] { 8 }) ?? "";
+        Check("warning: each reason names its pages",
+              warning.Contains("scan: page 2.") && warning.Contains("located: pages 4-5.")
+              && warning.Contains("searched: page 7.") && warning.Contains("marked: page 9."), warning);
+        Check("warning: nothing missed, nothing said",
+              SearchCoverage.Warning(new Dictionary<int, SearchGap>(), Array.Empty<int>()) is null
+              && SearchCoverage.Note(new Dictionary<int, SearchGap>()) == "", "");
+        Check("note: the pages are named", SearchCoverage.Note(gaps) == "Could not fully search pages 2, 4-5, 7",
+              SearchCoverage.Note(gaps));
+    }
+
+    /// <summary>Page 1 uses a composite font with no descendant, which the text reader gives up on; page 2 is sound.</summary>
+    internal static void WriteUnreadable(string path, string catalog = "")
+    {
+        var pdf = new RawPdf();
+        int font = FlatType3(pdf);
+        int broken = pdf.Add("<< /Type /Font /Subtype /Type0 /BaseFont /Broken /Encoding /Identity-H >>");
+        int first = pdf.Stream("", "BT /F1 12 Tf 100 600 Td (ABAB) Tj /F2 12 Tf 0 -40 Td <0041> Tj ET");
+        int second = pdf.Stream("", "BT /F1 12 Tf 100 600 Td (ABAB) Tj ET");
+        pdf.Catalog = catalog;
+        pdf.Save(path,
+            $"/MediaBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R /F2 {broken} 0 R >> >> /Contents {first} 0 R",
+            $"/MediaBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {second} 0 R");
+    }
+
+}

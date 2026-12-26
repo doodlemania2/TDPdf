@@ -1689,6 +1689,9 @@ namespace TDPdf
 
             public readonly Dictionary<int, List<(double left, double bottom, double right, double top)>> AllSearchRects = new();
             public readonly List<int> SearchResultPages = new();
+            // Pages the last search could not vouch for, with the file it searched: stale for any other.
+            public (string? File, IReadOnlyDictionary<int, TDPdf.Services.SearchGap> Pages) SearchGaps =
+                (null, new Dictionary<int, TDPdf.Services.SearchGap>());
             public int SearchPageCursor = -1;
 
             // Background search (upstream 1.9.1). Per tab: the query running for THIS document,
@@ -4960,18 +4963,29 @@ namespace TDPdf
         private void RedactAllSearchMatches()
         {
             if (_doc is null || _currentFile is null) { SetStatus("Redact: no document open"); return; }
-            if (_allSearchRects.Count == 0) { SetStatus("Redact: search for something first"); return; }
+            var gaps = CurrentSearchGaps();
+            if (_allSearchRects.Count == 0 && gaps.Count == 0) { SetStatus("Redact: search for something first"); return; }
 
             int added = 0, unplaceable = 0;
+            var unplacedPages = new HashSet<int>();
             var touched = new HashSet<int>();
 
             foreach (var (pageIndex, hits) in _allSearchRects)
             {
-                if (pageIndex < 0 || pageIndex >= _doc.PageCount) continue;
-                var (rw, rh) = EnsureRenderDims(pageIndex);
-                if (rw <= 0 || rh <= 0) { unplaceable += hits.Count; continue; }
+                PdfPage page;
+                int rw, rh;
+                try
+                {
+                    (rw, rh) = EnsureRenderDims(pageIndex);
+                    page = _doc.Pages[pageIndex];
+                }
+                catch (Exception ex)
+                {
+                    Telemetry.TrackCrash(ex, "RedactMatches", recoverable: true);
+                    (rw, rh, page) = (0, 0, null!);
+                }
+                if (rw <= 0 || rh <= 0) { unplaceable += hits.Count; unplacedPages.Add(pageIndex); continue; }
 
-                var page = _doc.Pages[pageIndex];
                 if (!_redactionMarks.TryGetValue(pageIndex, out var marks))
                     _redactionMarks[pageIndex] = marks = new List<Rect>();
 
@@ -4981,7 +4995,7 @@ namespace TDPdf
                         page,
                         new TDPdf.Services.PdfiumInterop.PdfRect(Left: left, Bottom: bottom, Right: right, Top: top));
                     var (x, y, w, h) = TDPdf.Services.PdfPageGeometry.PdfRectToCanvas(page, user, rw, rh);
-                    if (w <= 0 || h <= 0) { unplaceable++; continue; }
+                    if (w <= 0 || h <= 0) { unplaceable++; unplacedPages.Add(pageIndex); continue; }
 
                     var rect = new Rect(x, y, w, h);
                     // Pressing the button twice is a plausible thing to do, and the second mark
@@ -5001,7 +5015,10 @@ namespace TDPdf
             {
                 SetStatus(unplaceable > 0
                     ? "Redact: those matches could not be placed on their pages, so nothing was marked"
-                    : "Redact: every match is already marked");
+                    : _allSearchRects.Count == 0
+                        ? "Redact: no matches found"
+                        : "Redact: every match is already marked");
+                WarnSearchGaps(gaps, unplacedPages);
                 return;
             }
 
@@ -5019,6 +5036,14 @@ namespace TDPdf
                 : "";
             SetStatus($"{added} match{(added == 1 ? "" : "es")} marked on {touched.Count} " +
                       $"page{(touched.Count == 1 ? "" : "s")}. Review them, then press Redact Permanently{tail}");
+            WarnSearchGaps(gaps, unplacedPages);
+        }
+
+        /// <summary>Names the pages "Redact matches" may have left something on, when there are any.</summary>
+        private void WarnSearchGaps(IReadOnlyDictionary<int, TDPdf.Services.SearchGap> gaps, IReadOnlyCollection<int> unplaced)
+        {
+            if (TDPdf.Services.SearchCoverage.Warning(gaps, unplaced) is { } warning)
+                TdpDialog.Show(this, warning, "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         // ── The settings / confirm bar ───────────────────────────────────────────────────

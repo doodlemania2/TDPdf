@@ -75,6 +75,16 @@ namespace TDPdf.Services
         internal static List<SearchWord> ExtractWords(Page page) =>
             page.GetWords(NearestNeighbourWordExtractor.Instance).Select(ToSearchWord).ToList();
 
+        /// <summary>A page's words, and what a search of them cannot vouch for.</summary>
+        internal static (List<SearchWord> Words, SearchGap Gap) ExtractPage(Page page)
+        {
+            var words = ExtractWords(page);
+            int printing = words.Sum(w => w.Letters.Count(l => !string.IsNullOrWhiteSpace(l.Value)));
+            bool draws = page.Operations.Any(o => o.Operator is "f" or "F" or "f*" or "B" or "B*" or "b" or "b*"
+                                                   or "S" or "s" or "sh" or "Do" or "BI" or "EI");
+            return (words, SearchCoverage.GapOf(page.Letters, printing, draws));
+        }
+
         /// <summary>One character run (usually one glyph; a ligature glyph carries several characters) and its box in the text frame.</summary>
         /// <remarks><paramref name="Angle"/> is the direction it is read in (<see cref="TextAngle"/>); only a line with right-to-left letters needs it.</remarks>
         internal readonly record struct SearchLetter(
@@ -90,11 +100,19 @@ namespace TDPdf.Services
                 && string.Concat(letters.Select(l => l.Value)) == word.Text;
 
             var result = new List<SearchLetter>(perLetter ? letters.Count : word.Text.Length);
+            // A letter with no place at all keeps its empty box; SearchCoverage reports its page.
+            static (double, double, double, double) Place(Letter l) =>
+                SearchCoverage.BoxOf(l) ?? PdfBoxExtent.Of(l.BoundingBox);
             if (!perLetter)
             {
                 // No usable letter breakdown: every character maps to the whole word, which is
                 // the most the page can say about where it is.
                 var (l, b, r, t) = PdfBoxExtent.Of(word.BoundingBox);
+                foreach (var letter in letters)
+                {
+                    var (ll, lb, lr, lt) = Place(letter);
+                    l = Math.Min(l, ll); b = Math.Min(b, lb); r = Math.Max(r, lr); t = Math.Max(t, lt);
+                }
                 bool h = Horizontal(word.Letters);
                 int angle = letters.Count > 0 ? TextAngle.Of(letters[0]) : 0;
                 foreach (char c in word.Text) result.Add(new SearchLetter(c.ToString(), l, b, r, t, h, angle));
@@ -103,7 +121,7 @@ namespace TDPdf.Services
 
             foreach (var letter in letters)
             {
-                var (l, b, r, t) = PdfBoxExtent.Of(letter.BoundingBox);
+                var (l, b, r, t) = Place(letter);
                 result.Add(new SearchLetter(letter.Value, l, b, r, t,
                     IsHorizontal(letter.StartBaseLine, letter.EndBaseLine), TextAngle.Of(letter)));
             }
@@ -585,7 +603,8 @@ namespace TDPdf.Services
         internal sealed record SearchOutcome(
             Dictionary<int, List<(double left, double bottom, double right, double top)>> Rects,
             List<int> Pages,
-            int Hits);
+            int Hits,
+            Dictionary<int, SearchGap> Gaps);
 
         /// <summary>
         /// A document's extracted page text, kept between queries so typing "a", "ab", "abc" opens
@@ -609,7 +628,7 @@ namespace TDPdf.Services
             private readonly string _path;
             private readonly long _length;
             private readonly DateTime _stamp;
-            private readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<SearchWord>> _pages = new();
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (List<SearchWord> Words, SearchGap Gap)> _pages = new();
             private long _letters;
             private int _pageCount = -1;
 
@@ -630,6 +649,7 @@ namespace TDPdf.Services
             {
                 var rects = new Dictionary<int, List<(double, double, double, double)>>();
                 var pages = new List<int>();
+                var gaps = new Dictionary<int, SearchGap>();
                 int hits = 0;
                 UglyToad.PdfPig.PdfDocument? pig = null;
                 try
@@ -638,17 +658,24 @@ namespace TDPdf.Services
                     for (int pi = 0; count < 0 || pi < count; pi++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (!_pages.TryGetValue(pi, out var words))
+                        if (!_pages.TryGetValue(pi, out var read))
                         {
                             pig ??= UglyToad.PdfPig.PdfDocument.Open(_path);
                             if (count < 0) { count = pig.NumberOfPages; _pageCount = count; }
                             if (pi >= count) break;
-                            words = ExtractWords(pig.GetPage(pi + 1));
-                            long n = words.Sum(w => (long)w.Letters.Count);
+                            try { read = ExtractPage(pig.GetPage(pi + 1)); }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                // One bad page must not hide the others' matches, nor go unmentioned.
+                                gaps[pi] = SearchGap.Unreadable;
+                                continue;
+                            }
+                            long n = read.Words.Sum(w => (long)w.Letters.Count);
                             if (Interlocked.Add(ref _letters, n) > MaxCachedLetters) Interlocked.Add(ref _letters, -n);
-                            else _pages[pi] = words;
+                            else _pages[pi] = read;
                         }
-                        var matches = FindMatches(words, query);
+                        if (read.Gap != SearchGap.None) gaps[pi] = read.Gap;
+                        var matches = FindMatches(read.Words, query);
                         if (matches.Count > 0)
                         {
                             rects[pi] = Flatten(matches);
@@ -658,7 +685,7 @@ namespace TDPdf.Services
                     }
                 }
                 finally { pig?.Dispose(); }
-                return new SearchOutcome(rects, pages, hits);
+                return new SearchOutcome(rects, pages, hits, gaps);
             }
         }
     }

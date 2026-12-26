@@ -207,6 +207,7 @@ namespace TDPdf
                 ClearSearchHighlights();
                 _allSearchRects.Clear();
                 _searchResultPages.Clear();
+                _ctx.SearchGaps = default;
                 _searchPageCursor = -1;
                 UpdateSearchRedactState();
             }
@@ -224,8 +225,14 @@ namespace TDPdf
         private void UpdateSearchRedactState()
         {
             if (_searchRedactBtn is not null)
-                _searchRedactBtn.IsEnabled = _allSearchRects.Count > 0;
+                _searchRedactBtn.IsEnabled = _allSearchRects.Count > 0 || CurrentSearchGaps().Count > 0;
         }
+
+        /// <summary>The pages the active tab's last search could not vouch for.</summary>
+        private IReadOnlyDictionary<int, TDPdf.Services.SearchGap> CurrentSearchGaps() =>
+            _ctx.SearchGaps.Pages is { } pages && _ctx.SearchGaps.File == _ctx.CurrentFile
+                ? pages
+                : new Dictionary<int, TDPdf.Services.SearchGap>();
 
         /// <summary>
         /// Searches the active tab's document on a worker thread. The extraction and matching
@@ -242,6 +249,7 @@ namespace TDPdf
             ClearSearchHighlights();
             ctx.AllSearchRects.Clear();
             ctx.SearchResultPages.Clear();
+            ctx.SearchGaps = default;
             ctx.SearchPageCursor = -1;
 
             string? file = ctx.CurrentFile;
@@ -293,6 +301,7 @@ namespace TDPdf
 
             foreach (var kv in outcome.Rects) ctx.AllSearchRects[kv.Key] = kv.Value;
             ctx.SearchResultPages.AddRange(outcome.Pages);
+            ctx.SearchGaps = (file, outcome.Gaps);
 
             // A background tab keeps its results; the status line and the page jump belong to the visible one.
             if (!active) return;
@@ -300,9 +309,11 @@ namespace TDPdf
             UpdateSearchRedactState();
             try
             {
+                string note = TDPdf.Services.SearchCoverage.Note(outcome.Gaps);
+                if (note.Length > 0) note = ". " + note;
                 if (_searchResultPages.Count == 0)
                 {
-                    if (_searchStatus != null) _searchStatus.Text = "No matches";
+                    if (_searchStatus != null) _searchStatus.Text = "No matches" + note;
                     return;
                 }
 
@@ -313,9 +324,9 @@ namespace TDPdf
 
                 int totalHits = outcome.Hits;
                 if (_searchStatus != null)
-                    _searchStatus.Text = totalHits == 1
+                    _searchStatus.Text = (totalHits == 1
                         ? $"1 match ({_searchResultPages.Count} page)"
-                        : $"{totalHits} matches ({_searchResultPages.Count} page{(_searchResultPages.Count != 1 ? "s" : "")})";
+                        : $"{totalHits} matches ({_searchResultPages.Count} page{(_searchResultPages.Count != 1 ? "s" : "")})") + note;
 
                 int targetPage = _searchResultPages[_searchPageCursor];
                 if (PageList.SelectedIndex != targetPage)

@@ -424,7 +424,11 @@ namespace TDPdf.Services
                     bool inside = word.Letters.Any(letter =>
                     {
                         var b = letter.BoundingBox;
-                        return framed.Any(r => PdfPageGeometry.ContainsCenter(r, b.Left, b.Bottom, b.Right, b.Top));
+                        // A font with no heights puts the glyph box's centre on the baseline, under
+                        // everything that shows; the worked-out box is checked as well.
+                        var shown = SearchCoverage.BoxOf(letter);
+                        return framed.Any(r => PdfPageGeometry.ContainsCenter(r, b.Left, b.Bottom, b.Right, b.Top)
+                            || shown is { } s && PdfPageGeometry.ContainsCenter(r, s.Left, s.Bottom, s.Right, s.Top));
                     });
                     if (inside) survivors.Add(word.Text);
 
