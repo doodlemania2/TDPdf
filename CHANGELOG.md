@@ -14,8 +14,8 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 
 - Redact Matches finds text in fonts that do not report a letter size, and names pages where it found no text or could not read some of it.
 - Redacting or editing something on a page no longer wipes other text on it when the page uses a font whose letters are small drawings, and no longer shows what text used as a cut-out hides. TDPdf now says so, and offers to redact such a page as an image. Words redacted in such a font are also cleaned from bookmarks and links.
-- The search bar shows the number of matches again, and names the pages it could not fully search. The message was cleared as soon as it was written.
-- Closing a tab or the window, or moving a tab to another window, asks first when redaction marks were never applied, and says that nothing was removed.
+- The search bar shows the number of matches, and names the pages it could not fully search. The message was cleared as soon as it was written.
+- Closing a tab or the window, or moving a tab to another window, asks first when redaction marks were never applied, and says that the marked content is still in the file.
 - In grid view the page box and page size are those of the page on screen. They could name another page.
 - When part of a marked page cannot be read, redaction names the page and stops, or offers to turn the page into an image, so a file is not saved looking redacted when it is not.
 - Adding a damaged, protected PDF from the page list no longer removes its protection.

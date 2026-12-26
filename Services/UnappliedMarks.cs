@@ -7,8 +7,8 @@ namespace TDPdf.Services
     internal static class UnappliedMarks
     {
         private static string Count(int marks) => $"{marks} redaction mark{(marks == 1 ? " that was" : "s that were")} not applied";
-        private const string StillThere = "Nothing was removed: the marked content is still in the file, and the marks will be lost. " +
-            "To remove the content, press Cancel, then Redact Permanently.";
+        private const string StillThere = "The marked content was not removed: it is still in the file, and the marks will be lost. " +
+            "To remove it, press Cancel, choose the Redact tool, then Redact Permanently.";
 
         /// <summary>The question before closing one tab, or null when there is nothing to lose.</summary>
         internal static (string Text, string Accept)? ClosingTab(string name, bool unsaved, int marks) =>

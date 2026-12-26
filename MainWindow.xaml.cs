@@ -7369,6 +7369,7 @@ namespace TDPdf
             string? superseded = _currentFile;
             _doc = opened ?? PdfReader.Open(path, PdfDocumentOpenMode.Modify);
             _currentFile = path;
+            ShowSearchStatus();   // an open search bar describes the document before this
             try { previous?.Close(); } catch { /* the old instance is discarded either way */ }
             try { afterSwap?.Invoke(); }
             finally

@@ -177,7 +177,13 @@ namespace TDPdf
                 _renderDims.Clear();
                 InvalidateRenderCache();
                 _contentEditor.ClearCache();
-                CancelSearch(_ctx);   // its results describe the document that just went away
+                // A search, finished or running, describes the document that just went away. The empty name
+                // matches no file, so an open search bar says to search again.
+                if (_ctx.SearchCts is not null || _ctx.SearchGaps.File is not null)
+                    _ctx.SearchGaps = ("", new Dictionary<int, TDPdf.Services.SearchGap>());
+                _ctx.SearchHits = 0;
+                ShowSearchStatus();
+                CancelSearch(_ctx);
                 _ctx.SearchIndex = null;
                 _allSearchRects.Clear();
                 _searchResultPages.Clear();
@@ -2488,6 +2494,7 @@ namespace TDPdf
             currentDoc.Close();
             _doc = restoredDoc;
             _currentFile = cleanPath;
+            ShowSearchStatus();
             // Every save with marks or typed form values comes through here, so without this each one left
             // the copy before it in %TEMP% until the tab closed, with text that was redacted since.
             RetireWorkingCopy(superseded);

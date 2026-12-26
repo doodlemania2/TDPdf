@@ -154,6 +154,8 @@ namespace TDPdf
         {
             if (_searchBar is not null)
                 _searchBar.Visibility = Visibility.Collapsed;
+            _searchDebounce?.Stop();
+            CancelSearch(_ctx);   // a search still running must not jump to a match after the bar is gone
             ClearSearchHighlights();
         }
 

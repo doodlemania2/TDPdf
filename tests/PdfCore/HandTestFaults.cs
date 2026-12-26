@@ -38,7 +38,15 @@ internal static class HandTestFaults
               && Body(search, "SearchNextResult").Contains("SearchAgainIfChanged()")
               && Body(search, "SearchPrevResult").Contains("SearchAgainIfChanged()"), "");
 
-        string main = Source("MainWindow.xaml.cs");
+        string main = Source("MainWindow.xaml.cs"), files = Source("MainWindow.Files.cs");
+        Check("the message follows the document wherever its working file is swapped",
+              Body(main, "AdoptWorkingFile").Contains("ShowSearchStatus();")
+              && Body(files, "RestoreDocumentAsync").Contains("ShowSearchStatus();")
+              && Body(files, "FinishOpenFileAsync").Contains("ShowSearchStatus();"), "");
+        Check("closing the search bar stops the search", Body(search, "CloseSearchBar").Contains("CancelSearch(_ctx);"), "");
+        Check("a click on the page takes the caret out of the search box",
+              Regex.IsMatch(Body(Source("MainWindow.Canvas.cs"), "Canvas_MouseLeftButtonDown"),
+                  @"\n {12}else if \(Keyboard\.FocusedElement is TextBox box && \(box == _searchBox[^{]*\{[^}]*ReleaseFormFocus\(\);"), "");
         Check("every redraw of a page puts its search highlights back, with marks on the page or without",
               Regex.Matches(Body(main, "RenderAllAnnotations"), @"RestoreSearchHighlights\(pageIndex\);").Count == 2, "");
 
@@ -68,10 +76,10 @@ internal static class HandTestFaults
               UnappliedMarks.ClosingTab("a.pdf", false, 1)?.Accept == "Close Without Redacting"
               && UnappliedMarks.ClosingWindow(0, 1, 1)?.Accept == "Close Without Redacting", "");
 
-        Check("closing a tab, closing the window and moving a tab all ask about marks",
+        Check("closing a tab, closing the window and moving a tab, saved or not, all ask about marks",
               Body(Source("MainWindow.Sidebar.cs"), "CloseTab").Contains("UnappliedMarks.ClosingTab(")
               && Body(main, "OnClosing").Contains("UnappliedMarks.ClosingWindow(")
-              && Body(Source("MainWindow.TabDrag.cs"), "ResolveTransferPathAsync").Contains("UnappliedMarks.MovingTab("), "");
+              && Body(Source("MainWindow.TabDrag.cs"), "ResolveTransferPathAsync").Contains("if (!MarksMayGo() || !"), "");
     }
 
     /// <summary>The text of the method called <paramref name="name"/>, from its brace to the matching one; empty when it is not there.</summary>

@@ -108,6 +108,11 @@ namespace TDPdf
                 // A click anywhere outside a form field lets go of the one being typed in.
                 ReleaseFormFocus();
             }
+            else if (Keyboard.FocusedElement is TextBox box && (box == _searchBox || box == _pageJumpBox))
+            {
+                // The search and page boxes let go too, so that Ctrl+A and Ctrl+C mean the page again.
+                ReleaseFormFocus();
+            }
             // If a middle-mouse pan started before WPF routed the left-button event, swallow it.
             if (_isPanning) { e.Handled = true; return; }
             // Don't intercept clicks on an active text editing box

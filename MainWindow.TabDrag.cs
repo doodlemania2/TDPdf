@@ -78,16 +78,19 @@ namespace TDPdf
             ResolveShapePolygon(commit: true);
             if (!ReferenceEquals(_ctx, ctx)) ActivateContext(ctx);
 
+            // Every caller lets go of this tab afterwards, and its redaction marks with it.
+            bool MarksMayGo() => ctx.RedactionMarkCount == 0
+                || TdpDialog.ShowYesNo(this,
+                    UnappliedMarks.MovingTab(string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName, ctx.RedactionMarkCount),
+                    "Move Without Redacting", "Cancel",
+                    "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes;
+
             if (!ctx.IsDirty)
             {
                 string? clean = WindowHandover.SourcePath(ctx.OriginalPath, ctx.CurrentFile);
                 if (clean is not null && File.Exists(clean))
                 {
-                    // Every caller lets go of this tab afterwards, and its marks with it.
-                    if (ctx.RedactionMarkCount > 0
-                        && TdpDialog.ShowYesNo(this, UnappliedMarks.MovingTab(ctx.DisplayName, ctx.RedactionMarkCount),
-                            "Move Without Redacting", "Cancel",
-                            "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true) != MessageBoxResult.Yes)
+                    if (!MarksMayGo())
                     {
                         Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
                         return null;
@@ -110,7 +113,7 @@ namespace TDPdf
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
                 return null;
             }
-            if (!ConfirmSaveWithPendingRedactions() || !ConfirmSaveOverDigitalSignature(inPlace: true))
+            if (!MarksMayGo() || !ConfirmSaveOverDigitalSignature(inPlace: true))
             {
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
                 return null;
