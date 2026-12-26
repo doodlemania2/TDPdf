@@ -15,7 +15,7 @@ disagree, the source describes what TDPdf does, and this page needs fixing.
   public checkout of this repository is in that state.
 - **You can turn reporting off** in **Settings → Privacy → "Send anonymous usage and crash
   reports"**, or for the whole device with `TDPdf.exe /clear-telemetry`.
-- **One check runs whether reporting is on or off:** twice a day TDPdf asks GitHub whether a newer
+- **One check runs whether reporting is on or off:** twice a day TDPdf asks tdpdf.com whether a newer
   version has been released. The request carries nothing about you. See
   *[Checking for updates](#checking-for-updates)*.
 
@@ -106,14 +106,14 @@ consider when deciding whether to enable reporting.
 
 ## Checking for updates
 
-Twice a day, TDPdf asks GitHub whether a newer version of TDPdf has been released. It is an HTTPS
-request to this project's public releases listing. It is the **only** network request TDPdf makes
-on its own, and it runs whatever your reporting setting is.
+Twice a day, TDPdf asks tdpdf.com, the TDPdf website, whether a newer version of TDPdf has been
+released. It is an HTTPS request for one small public file, `https://tdpdf.com/version.json`. It is
+the **only** network request TDPdf makes on its own, and it runs whatever your reporting setting is.
 
 **The request says nothing about you.** It carries no identifier, no document information and no
 machine name. It doesn't include your version number either: TDPdf downloads the latest public
-version number and compares it on your computer. To GitHub it looks the same as anyone else
-visiting that public page.
+version number and compares it on your computer. As with any web request, the server that answers
+sees the internet address the request comes from. TDPdf follows no redirects from that address.
 
 **It never downloads or installs anything.** On a computer managed by your organisation, when
 TDPdf finds a newer version it asks Windows to check in with the management service early. The

@@ -161,9 +161,9 @@ is force-closed.
 
 ### Update check
 
-Twice a day TDPdf asks GitHub whether a newer release exists (an anonymous HTTPS GET to
-`api.github.com` for the latest release tag, with no identifier and not even the installed
-version). On an Intune-enrolled device it then starts the enrollment client's own sync task, the
+Twice a day TDPdf asks tdpdf.com whether a newer release exists (an anonymous HTTPS GET of
+`https://tdpdf.com/version.json`, with no identifier and not even the installed version).
+On an Intune-enrolled device it then starts the enrollment client's own sync task, the
 same thing Company Portal's **Sync** button does, so Intune delivers the update sooner. **It never
 downloads or installs anything itself**: on a managed device, updates stay Intune's job.
 
@@ -171,7 +171,9 @@ downloads or installs anything itself**: on a managed device, updates stay Intun
 |---|---|
 | `HKLM\SOFTWARE\Policies\TDPdf\Update` → `Enabled` (DWORD) | `0` turns the check off. Absent or any other value leaves it on. |
 
-If your egress policy blocks `api.github.com`, the check fails quietly and nothing else changes.
+For the check, allow HTTPS to `tdpdf.com`. TDPdf 3.0.1.0 and earlier ask `api.github.com` instead,
+so keep that host open while those versions are still installed. If your egress policy blocks the
+host, the check fails quietly and nothing else changes.
 
 ## What's new window
 
