@@ -5268,7 +5268,7 @@ namespace TDPdf
                 {
                     WriteFormValuesToDocument();
                     if (_formWriteFailures.Count > 0)
-                        _ = Dispatcher.BeginInvoke(new Action(ReportFormWriteFailures), DispatcherPriority.ApplicationIdle);
+                        _ = Dispatcher.BeginInvoke(new Action(ReportFormWriteFailures), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 }
                 await _pdfDocumentService.SaveAsync(() => _doc!.Save(source), CancellationToken.None);
 
