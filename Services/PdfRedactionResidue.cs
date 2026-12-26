@@ -82,7 +82,9 @@ namespace TDPdf.Services
                         bool inside = word.Letters.Any(letter =>
                         {
                             var b = letter.BoundingBox;
-                            return Inside(b.Left, b.Bottom, b.Right, b.Top);
+                            // As in the check afterwards: a font with no heights has its box on the baseline.
+                            return Inside(b.Left, b.Bottom, b.Right, b.Top)
+                                || SearchCoverage.BoxOf(letter) is { } s && Inside(s.Left, s.Bottom, s.Right, s.Top);
                         });
                         if (!inside) { Flush(); continue; }
                         string w = TrimTerm(word.Text);

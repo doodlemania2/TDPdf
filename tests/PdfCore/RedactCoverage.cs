@@ -15,6 +15,23 @@ internal static class RedactCoverage
         MissingPages(Check, tmp);
         UnreadableText(Check, tmp);
         UnwalkableResources(Check, tmp);
+        RemovedWordsOfFlatFonts(Check, tmp);
+    }
+
+    /// <summary>
+    /// A mark drawn round what shows does not reach the baseline, where such a letter's own box is.
+    /// The words under it must still count as removed, or a bookmark that repeats them is kept.
+    /// </summary>
+    private static void RemovedWordsOfFlatFonts(Action<string, bool, string> Check, string tmp)
+    {
+        foreach (var (name, font) in new (string, Func<RawPdf, int>)[] { ("flat Type3", p => FlatType3(p)), ("no height and no width", Flat) })
+        {
+            string src = Path.Combine(tmp, "cover-terms.pdf");
+            Write(src, font, "BT /F1 12 Tf 100 600 Td (ABAB) Tj ET");
+            var marks = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> { [0] = new[] { new PdfiumInterop.PdfRect(98, 601, 135, 610) } };
+            var terms = PdfRedaction.CollectRemovedTerms(src, marks);
+            Check($"{name}: a word marked above its baseline counts as removed", terms.Contains("ABAB"), string.Join(",", terms));
+        }
     }
 
     private const string Unicode =
