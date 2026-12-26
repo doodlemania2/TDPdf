@@ -903,7 +903,7 @@ namespace TDPdf
             if (_formWriteFailures.Count > names.Count) list += $"\n  ...and {_formWriteFailures.Count - names.Count} more";
             _formWriteFailures.Clear();
             TdpDialog.Show(this,
-                "TDPdf could not write the value of these form fields, so they may be empty or show the old value in other viewers. Everything else was saved normally:\n\n" + list,
+                "TDPdf could not write the value of these form fields, so they may be empty or show the old value in other viewers. Everything else was written normally:\n\n" + list,
                 "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 

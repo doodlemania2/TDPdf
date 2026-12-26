@@ -42,6 +42,7 @@ internal static class RedactThenAdd
                 Check($"{name}, control {how}: the check does see the second word before that", Holds(from, second), "");
                 var stray = Box(Pixels(from), Pixels(twice), rects);
                 Check($"{name}, second redaction {how}: nothing outside the marks changed", stray is null, $"{stray}");
+                Check($"{name}, control {how}: the removed word itself is seen as a change", Box(Pixels(from), Pixels(twice), []) is not null, "");
             }
 
             // The same second redaction, turning the page into an image: a black box, in the right place.
@@ -122,6 +123,8 @@ internal static class RedactThenAdd
         Check("a mark under or at the edge of a redacted area goes, and one whose place is unknown",
               hit.Contains(under) && hit.Contains(edge) && hit.Contains(lost) && hit.Contains(replaced), $"{hit.Count}");
         Check("marks beside it and on other pages stay", !hit.Contains(beside) && !hit.Contains(otherPage), $"{hit.Count}");
+        Check("lines past the end of a text box count: height grows by the line step the save uses",
+              RedactionOverlay.TextHeight(1, 0, 10) == 18 && RedactionOverlay.TextHeight(4, 0, 10) == 54 && RedactionOverlay.TextHeight(3, 20, 10) == 58, "");
         Check("nothing is said when no mark is touched", RedactionOverlay.Note([]) == "", "");
         Check("the count is said, and that replaced text shows its original again",
               RedactionOverlay.Note([under]).Contains("1 item you added") && !RedactionOverlay.Note([under]).Contains("original")

@@ -45,6 +45,13 @@ namespace TDPdf.Services
             return hit;
         }
 
+        /// <summary>
+        /// The height of <paramref name="lines"/> lines of text as the save draws them, generously: the
+        /// step is 1.2 em unless the mark has its own, and the last line needs room for its descenders.
+        /// </summary>
+        internal static double TextHeight(int lines, double step, double fontSize) =>
+            Math.Max(0, lines - 1) * (step > 0 ? step : fontSize * 1.2) + fontSize * 1.4 + 4;
+
         /// <summary>What the confirmation adds about them; empty when none is touched.</summary>
         internal static string Note(IReadOnlyCollection<PageAnnotation> touching)
         {

@@ -5264,12 +5264,7 @@ namespace TDPdf
                 NormalizeLiveDocumentForTool();
                 // Typed form values too: the reload reads them back from the file, and one under a mark
                 // has to be in the file to be removed from it.
-                if (HasPendingFormValues)
-                {
-                    WriteFormValuesToDocument();
-                    if (_formWriteFailures.Count > 0)
-                        _ = Dispatcher.BeginInvoke(new Action(ReportFormWriteFailures), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                }
+                if (HasPendingFormValues) WriteFormValuesToDocument();
                 await _pdfDocumentService.SaveAsync(() => _doc!.Save(source), CancellationToken.None);
 
                 TDPdf.Services.PdfRedaction.Result Run() =>
@@ -5350,6 +5345,7 @@ namespace TDPdf
                 TDPdf.Services.TempFilePolicy.TryDelete(source);
                 if (System.IO.File.Exists(result) && !string.Equals(result, _currentFile, StringComparison.OrdinalIgnoreCase))
                     TDPdf.Services.TempFilePolicy.TryDelete(result);
+                ReportFormWriteFailures();   // does nothing when every typed value could be written
             }
         }
 
@@ -5421,13 +5417,41 @@ namespace TDPdf
         /// <summary>Everything a mark can draw on, in canvas pixels: its line width, and replaced text that runs past its box.</summary>
         private RedactionOverlay.Box DrawnBox(PageAnnotation a)
         {
-            var r = a switch
+            var unknown = new RedactionOverlay.Box(double.NaN, 0, 0, 0);   // counts as touching
+            Rect r;
+            try
             {
-                TextEditAnnotation tea => Rect.Union(tea.OriginalBounds, TextEditHitBounds(tea)),
-                ImageEditAnnotation iea => Rect.Union(iea.OriginalBounds, iea.TargetBounds),
-                _ => MarkBounds(a),
-            };
-            if (r.IsEmpty) return new RedactionOverlay.Box(double.NaN, 0, 0, 0);
+                r = a switch
+                {
+                    TextEditAnnotation tea => Rect.Union(tea.OriginalBounds, TextEditHitBounds(tea)),
+                    ImageEditAnnotation iea => Rect.Union(iea.OriginalBounds, iea.TargetBounds),
+                    MarkupAnnotation markup => markup.UnionBounds(),
+                    _ => MarkBounds(a),
+                };
+                if (r.IsEmpty) return unknown;
+                if (a is TextEditAnnotation edit)
+                {
+                    // A paragraph edit is drawn line by line and can run out below the box it replaced.
+                    int lines = edit.NewContent.Replace("\r\n", "\n").Split('\n', '\r').Length;
+                    double bottom = edit.Position.Y + RedactionOverlay.TextHeight(lines, edit.LineHeight, edit.FontSize);
+                    if (bottom > r.Bottom) r.Height = bottom - r.Y;
+                }
+                else if (a is TextAnnotation text)
+                {
+                    // A text box of fixed size draws every line, also those past its lower edge, which may
+                    // point any way once the box is turned.
+                    int lines = text.Width > 0
+                        ? WrapTextToWidth(text.Content, text.FontSize, text.Width - 4, TextLayoutTypeface(text), text.LetterSpacing).Count
+                        : text.Content.Replace("\r\n", "\n").Split('\n', '\r').Length;
+                    double over = RedactionOverlay.TextHeight(lines, 0, text.FontSize) - MeasureTextAnnotation(text).Height;
+                    if (over > 0) r.Inflate(over, over);
+                }
+            }
+            catch (Exception ex)
+            {
+                Telemetry.TrackCrash(ex, "Redact", recoverable: true);
+                return unknown;
+            }
             double line = a switch { InkAnnotation ink => ink.StrokeWidth, ShapeAnnotation shape => shape.StrokeWidth, _ => 0 };
             r.Inflate(line / 2 + 2, line / 2 + 2);
             return new RedactionOverlay.Box(r.X, r.Y, r.Width, r.Height);
