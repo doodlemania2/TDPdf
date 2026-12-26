@@ -1219,7 +1219,8 @@ namespace TDPdf
 
         /// <summary>
         /// #203: offers to repair a dropped PDF that PdfSharpCore could not read, and appends the
-        /// repaired copy on success. The original file is never written to.
+        /// repaired copy on success. The original file is never written to. A protected file, or one whose
+        /// protection cannot be told, is not repaired: the copy would have none.
         /// </summary>
         /// <remarks>
         /// Only the lossless strategy is offered here, deliberately narrower than upstream's three.
@@ -1233,6 +1234,13 @@ namespace TDPdf
         private async Task TryAppendRepairedPdfAsync(PdfDocument doc, string path)
         {
             string name = System.IO.Path.GetFileName(path);
+            void SayProtected() => TdpDialog.Show(this,
+                $"\"{name}\" could not be appended.\n\n" +
+                "It is password protected or restricted, or TDPdf could not tell. TDPdf does not repair such a file, " +
+                "because the repaired copy would lose that protection. The original file is not changed.",
+                "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (await Task.Run(() => TDPdf.Services.PdfEncryptionScan.SourceMayBeProtected(path))) { SayProtected(); return; }
+
             var ask = TdpDialog.Show(this,
                 $"\"{name}\" has a damaged structure and could not be appended.\n\n" +
                 "Attempt a repair? A repaired copy is used, and the original file is not changed.\n\n" +
@@ -1244,8 +1252,9 @@ namespace TDPdf
             SetBusy(true, $"Repairing {name}...");
             try
             {
-                bool repaired = await Task.Run(
-                    () => TDPdf.Services.PdfiumInterop.TryPdfiumRepair(path, fixedPath));
+                var outcome = await Task.Run(() => TDPdf.Services.PdfSourceRepair.RepairCopy(path, fixedPath));
+                if (outcome == TDPdf.Services.PdfSourceRepair.RepairOutcome.Protected) { SayProtected(); return; }   // changed since the check above
+                bool repaired = outcome == TDPdf.Services.PdfSourceRepair.RepairOutcome.Repaired;
                 if (repaired && await Task.Run(() => TDPdf.Services.PdfRepairLoss.Find(path, fixedPath)) is { } lost)
                 {
                     TdpDialog.Show(this, $"\"{name}\": {new TDPdf.Services.PdfContentLostException(lost).Message}", "TDPdf",

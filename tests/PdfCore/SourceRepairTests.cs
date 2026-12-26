@@ -130,6 +130,49 @@ internal static class SourceRepairTests
         }
         Check("control: PDFium would have removed the owner password", PdfiumInterop.TryPdfiumRepair(ownerOnly, Path.Combine(tmp, "rep-control.pdf")), "");
 
+        // Appending from the page sidebar: an undamaged restricted file goes in without PDFium, a damaged one
+        // must never be rewritten without its restrictions (the copy was appended and could be saved).
+        using (var target = new PdfDocument())
+        {
+            string? said = Error(() => PdfPageAssembly.AppendFile(target, ownerOnly));
+            Check("an undamaged restricted file is appended as it is", said is null && target.PageCount == 2, said ?? $"{target.PageCount}");
+        }
+
+        string Repair(string source, out bool wrote)
+        {
+            string copy = Path.Combine(tmp, $"rep-drop-{++n}.pdf");
+            var outcome = PdfSourceRepair.RepairCopy(source, copy);
+            wrote = File.Exists(copy);
+            return outcome.ToString();
+        }
+
+        string ownerText = Encoding.Latin1.GetString(File.ReadAllBytes(ownerOnly));
+        int at = ownerText.IndexOf(" 0 obj", StringComparison.Ordinal);
+        string brokenOwner = ownerText[..at] + " 7 obj" + ownerText[(at + 6)..];
+        bool written;
+        string result = Repair(In("rep-drop-owner.pdf", Encoding.Latin1.GetBytes(brokenOwner)), out written);
+        Check("dropped, damaged and restricted: not repaired, no copy", result == "Protected" && !written, result);
+        result = Repair(locked, out written);
+        Check("dropped, needs a password: said to be protected", result == "Protected" && !written, result);
+
+        // The trailer far from both ends and from startxref, where the quick scan does not look.
+        var far = Encoding.Latin1.GetBytes(brokenOwner + "\n%" + new string('x', 200_000) + "\n");
+        result = Repair(In("rep-drop-far.pdf", far), out written);
+        Check("dropped, /Encrypt out of the quick scan's reach: not repaired", result == "Protected" && !written, result);
+
+        // No trailer left at all: only the security handler's dictionary says the file is encrypted.
+        int trailerAt = brokenOwner.LastIndexOf("trailer", StringComparison.Ordinal);
+        if (trailerAt < 0) trailerAt = brokenOwner.LastIndexOf("startxref", StringComparison.Ordinal);
+        result = Repair(In("rep-drop-cut.pdf", Encoding.Latin1.GetBytes(brokenOwner[..trailerAt].Replace("/Encrypt", "/Encrypz"))), out written);
+        Check("dropped, trailer gone: not repaired", result == "Protected" && !written, result);
+
+        result = Repair(Path.Combine(tmp, "rep-not-there.pdf"), out written);
+        Check("dropped, unreadable: treated as protected", result == "Protected" && !written, result);
+        result = Repair(damaged[0].Path, out written);
+        Check("dropped, damaged and open to all: repaired", result == "Repaired" && written, result);
+        result = Repair(junk, out written);
+        Check("dropped, not a PDF: says it failed", result == "Failed" && !written, result);
+
         Check("a missing file is not damage", !PdfSourceRepair.IsDamage(new FileNotFoundException("x")) && !PdfSourceRepair.IsDamage(new OperationCanceledException()), "");
     }
 }

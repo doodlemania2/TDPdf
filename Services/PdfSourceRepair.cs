@@ -28,7 +28,7 @@ namespace TDPdf.Services
         {
             repairedPath = null;
             try { return read(path); }
-            catch (Exception ex) when (IsDamage(ex) && !PdfEncryptionScan.FileHasEncryption(path))
+            catch (Exception ex) when (IsDamage(ex) && !PdfEncryptionScan.SourceMayBeProtected(path))
             {
                 string copy = newWorkPath();
                 bool ours = !File.Exists(copy);
@@ -51,6 +51,18 @@ namespace TDPdf.Services
                 if (ours) TempFilePolicy.TryDelete(copy);
                 throw;
             }
+        }
+
+        internal enum RepairOutcome { Repaired, Protected, Failed }
+
+        /// <summary>
+        /// Writes a repaired copy of <paramref name="path"/> for a caller that only takes pages from it.
+        /// Nothing is written for a file that is, or may be, protected.
+        /// </summary>
+        internal static RepairOutcome RepairCopy(string path, string destPath)
+        {
+            if (PdfEncryptionScan.SourceMayBeProtected(path)) return RepairOutcome.Protected;
+            return PdfiumInterop.TryPdfiumRepair(path, destPath, refuseProtected: true) ? RepairOutcome.Repaired : RepairOutcome.Failed;
         }
 
         /// <summary>Opens the PDF, repaired if need be. See <see cref="Read"/>.</summary>
