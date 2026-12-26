@@ -3,15 +3,15 @@
 TDPdf releases live on Forgejo (private). This is everything CI does with them, standard library only.
 
     forgejo_release.py check    --tag v1.2.3.4                     may a tag push release this tag?
-    forgejo_release.py publish  --tag T --sha SHA --notes F --dist D [--signed] [--dry-run]
+    forgejo_release.py stage    --tag T --sha SHA --notes F --dist D [--signed] [--dry-run]   fill the draft
+    forgejo_release.py publish  --tag T --sha SHA --notes F --dist D [--signed]                publish it
     forgejo_release.py download [--tag T] --dest D                 no --tag: the highest published version
     forgejo_release.py mirror   --tag T --dir D [--dry-run]        copy a release's files to Azure storage
-    forgejo_release.py alarm                                       is the newest release missing on GitHub?
-    forgejo_release.py alarm-sent --release-id N                   remember that the alarm went out
+    forgejo_release.py alarm                                       tell ntfy when the newest release is missing on GitHub
     forgejo_release.py --self-test
 
 Environment: FORGEJO_SERVER (https://host), FORGEJO_REPO (owner/name), FORGEJO_TOKEN, and for mirror
-AZURE_STORAGE_TOKEN. The token must be allowed to download release files, not only to use the API:
+AZURE_STORAGE_TOKEN, for alarm NTFY_URL. The token must be allowed to download release files, not only to use the API:
 Forgejo serves the files from web routes, where an Actions job token may see nothing on a private repo.
 
 A consumer must never see a half-filled release: a new one stays a draft until every file has been
@@ -36,7 +36,7 @@ TAG_RE = re.compile(r"v\d{1,9}(\.\d{1,9}){3}\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 BLOB_BASE = "https://tdpdfreleases.blob.core.windows.net/releases"
 MAX_PAGES = 50
-PUBLIC_API = "https://api.github.com/repos/The-Doodle-Project/TDPdf"
+PUBLIC_FILES = "https://github.com/The-Doodle-Project/TDPdf/releases/download"
 ALARM_AFTER = 4 * 3600
 ALARM_MARKER = "<!-- public-release-alarm: sent -->"
 CONTENT_TYPES = {
@@ -223,10 +223,13 @@ def published(releases):
 
 
 def check(fj, tag):
-    """A tag push may release a tag that has no published release. A draft is a failed run's leftover."""
+    """
+    A tag push may release a tag that has no published release. A draft is a failed run's leftover, and so is
+    a release without its checksum list: Forgejo publishes a leftover draft when its tag is pushed again.
+    """
     fj.call("GET", "", "read the repository")  # a bad token also answers 404 below, so prove it first
     found = fj.call("GET", f"/releases/tags/{check_tag(tag)}", "look for an existing release", missing_ok=True)
-    if found is not None and not found.get("draft"):
+    if found is not None and not found.get("draft") and any(a["name"] == SUMS for a in found.get("assets") or []):
         raise Failure(f"a release for {tag} already exists. Use workflow_dispatch to re-release a tag in place.")
     print(f"No published release for {tag} yet.")
 
@@ -266,7 +269,11 @@ def fill(fj, release_id, files):
     print(f"uploaded {SUMS}; every file read back with the same bytes")
 
 
-def publish(fj, tag, sha, notes_file, dist, signed, dry_run):
+def publish(fj, tag, sha, notes_file, dist, signed, dry_run, stage):
+    """
+    With stage, fills a draft that no consumer sees; the files then go to storage; without it, publishes that
+    draft. A tag that is already published has no draft: its files are replaced in the second call.
+    """
     check_tag(tag)
     files = read_dist(tag, dist)
     with open(notes_file, encoding="utf-8") as f:
@@ -291,6 +298,9 @@ def publish(fj, tag, sha, notes_file, dist, signed, dry_run):
         return
 
     body = {"tag_name": tag, "target_commitish": sha, "name": f"TDPdf {tag}", "body": notes, "prerelease": False}
+    if stage and live:
+        print(f"{tag} is already published; its files are replaced in the publish step.")
+        return
     if live:
         # A deliberate re-release. Meanwhile consumers see a release without SHA256SUMS.txt (or, between
         # two calls, without some file) and refuse it; tdpdf-fleet and the site try again later. They
@@ -299,7 +309,7 @@ def publish(fj, tag, sha, notes_file, dist, signed, dry_run):
         fill(fj, release_id, files)
         fj.send("PATCH", f"/releases/{release_id}", "update the release text",
                 {"name": body["name"], "body": notes})
-    else:
+    elif stage:
         for extra in drafts[1:]:
             fj.call("DELETE", f"/releases/{extra['id']}", "delete a second leftover draft")
         if drafts:
@@ -307,7 +317,19 @@ def publish(fj, tag, sha, notes_file, dist, signed, dry_run):
             fj.send("PATCH", f"/releases/{release_id}", "reuse the draft", dict(body, draft=True))
         else:
             release_id = fj.send("POST", "/releases", "create the draft release", dict(body, draft=True))["id"]
-        fill(fj, release_id, files)
+        try:
+            fill(fj, release_id, files)
+        except Failure:
+            # Pushing the tag again would publish a half-filled draft, so none is left behind.
+            fj.call("DELETE", f"/releases/{release_id}", "delete the unfinished draft")
+            raise
+        print(f"The draft for {tag} is complete.")
+        return
+    else:
+        if len(drafts) != 1:
+            raise Failure(f"{tag} has {len(drafts)} drafts, not one; run the stage step first")
+        release_id = drafts[0]["id"]
+        verify_assets(fj, release_id, files, list(files))
         fj.send("PATCH", f"/releases/{release_id}", "publish the release", {"draft": False})
     if fj.release(release_id)["draft"]:
         raise Failure(f"the release for {tag} is still a draft after publishing it")
@@ -391,47 +413,53 @@ def mirror(tag, directory, token, base=BLOB_BASE, dry_run=False):
         print(f"mirrored {urls[name]}")
 
 
-def public_state(tag, api=PUBLIC_API):
-    """'present', 'missing' or 'unknown'. Unauthenticated: a rate limit or an outage proves nothing."""
+def public_state(tag, base=PUBLIC_FILES):
+    """
+    'present', 'missing' or 'unknown'. Asks for the download links as a visitor does (GitHub answers with a
+    redirect to a file that exists), not the API, whose limit per address this network often uses up.
+    """
     try:
-        code, body = http("GET", f"{api}/releases/tags/{tag}",
-                          {"Accept": "application/vnd.github+json", "User-Agent": "tdpdf-alarm"}, timeout=30, follow=True)
-        if code == 404:
-            return "missing"
-        if code != 200:
-            return "unknown"
-        release = json.loads(body)
-        names = {a["name"] for a in release["assets"]}
-        complete = not release["draft"] and {SUMS, f"TDPdf-{tag}-win-x64.exe"} <= names
-        return "present" if complete else "missing"
-    except (Failure, ValueError, KeyError, TypeError):
+        codes = {http("GET", f"{base}/{tag}/{name}", {"User-Agent": "tdpdf-alarm"}, timeout=30)[0]
+                 for name in (SUMS, f"TDPdf-{tag}-win-x64.exe")}
+    except Failure:
         return "unknown"
+    if 404 in codes:
+        return "missing"
+    return "present" if codes <= {200, 302} else "unknown"
 
 
-def alarm(fj, now=None, api=PUBLIC_API):
-    """The release to raise the alarm about, or None. Only the newest one, and only once."""
+def alarm(fj, ntfy_url, now=None, base=PUBLIC_FILES):
+    """One ntfy message when the newest release is not public in time, remembered in the release's text."""
     newest = published(fj.releases())[:1]
     if not newest:
         print("Forgejo has no published release.")
-        return None
+        return
     release, tag = newest[0], newest[0]["tag_name"]
     stamp = release.get("published_at") or release.get("created_at") or ""
     age = (now or time.time()) - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
     if ALARM_MARKER in (release.get("body") or ""):
         print(f"{tag}: the alarm already went out.")
-    elif age < ALARM_AFTER:
+        return
+    if age < ALARM_AFTER:
         print(f"{tag}: published {int(age // 60)} minutes ago, not due yet.")
-    else:
-        state = public_state(tag, api)
-        print(f"{tag} on GitHub: {state}")
-        if state == "missing":
-            return release
-    return None
-
-
-def alarm_sent(fj, release_id):
-    body = (fj.release(release_id).get("body") or "").rstrip()
-    fj.send("PATCH", f"/releases/{release_id}", "mark the release", {"body": f"{body}\n\n{ALARM_MARKER}\n"})
+        return
+    state = public_state(tag, base)
+    print(f"{tag} on GitHub: {state}")
+    if state != "missing":
+        return
+    if not ntfy_url:
+        raise Failure(f"{tag} is not public on GitHub, and NTFY_URL is not set")
+    text = (f"TDPdf {tag} was released {int(age // 3600)} hours ago but is not on GitHub. "
+            "See the public-release workflow run there.")
+    try:
+        code, _ = http("POST", ntfy_url, {"Title": f"TDPdf {tag} is not public on GitHub", "Priority": "high"},
+                       text.encode(), timeout=20)
+    except (Failure, ValueError):
+        code = 0  # not the error's own text: it holds the address, which is a secret
+    if not 200 <= code < 300:
+        raise Failure(f"{tag} is not public on GitHub, and ntfy did not take the alarm (HTTP {code})")
+    body = (release.get("body") or "").rstrip()
+    fj.send("PATCH", f"/releases/{release['id']}", "mark the release", {"body": f"{body}\n\n{ALARM_MARKER}\n"})
 
 
 def output(**values):
@@ -442,14 +470,13 @@ def output(**values):
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["check", "publish", "download", "mirror", "alarm", "alarm-sent"])
+    p.add_argument("command", choices=["check", "stage", "publish", "download", "mirror", "alarm"])
     p.add_argument("--tag", default="")
     p.add_argument("--sha")
     p.add_argument("--notes")
     p.add_argument("--dist")
     p.add_argument("--dir")
     p.add_argument("--dest")
-    p.add_argument("--release-id", type=int)
     p.add_argument("--signed", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
@@ -460,14 +487,10 @@ def main(argv):
     fj = Forgejo(env("FORGEJO_SERVER", ""), env("FORGEJO_REPO", ""), env("FORGEJO_TOKEN", ""))
     if a.command == "check":
         check(fj, a.tag)
-    elif a.command == "publish":
-        publish(fj, a.tag, a.sha, a.notes, a.dist, a.signed, a.dry_run)
+    elif a.command in ("stage", "publish"):
+        publish(fj, a.tag, a.sha, a.notes, a.dist, a.signed, a.dry_run, a.command == "stage")
     elif a.command == "alarm":
-        release = alarm(fj)
-        if release:
-            output(alarm="true", tag=release["tag_name"], release_id=release["id"])
-    elif a.command == "alarm-sent":
-        alarm_sent(fj, a.release_id)
+        alarm(fj, env("NTFY_URL", ""))
     else:
         output(tag=download(fj, a.tag, a.dest))
 
@@ -486,7 +509,7 @@ def self_test():
     def reset():
         state.clear()
         state.update(releases=[], blobs={}, next=100, log=[], fail_upload=None, corrupt=None,
-                     push=True, token="good", job_token_web=True, public=(404, b""))
+                     push=True, token="good", job_token_web=True, public={}, ntfy=200, posted=[])
 
     def new_id():
         state["next"] += 1
@@ -516,7 +539,10 @@ def self_test():
             if path.startswith("/public/"):
                 if self.headers.get("Authorization"):
                     return self.reply(400)  # the alarm must look as a stranger does
-                return self.reply(state["public"][0], raw=state["public"][1])
+                return self.reply(state["public"].get(path.rsplit("/", 1)[1], 404))
+            if path == "/ntfy":
+                state["posted"].append((self.headers.get("Title"), body.decode()))
+                return self.reply(state["ntfy"])
             if self.headers.get("Authorization") != f"token {state['token']}":
                 return self.reply(401, {"message": "bad token"})
             assets = [a for r in state["releases"] for a in r["assets"]]
@@ -638,7 +664,9 @@ def self_test():
         return None
 
     def run(dist, signed=True, dry=False, t=tag):
-        return quietly(publish, Forgejo(base, "o/r", "good"), t, "abc", notes, dist, signed, dry)
+        args = (Forgejo(base, "o/r", "good"), t, "abc", notes, dist, signed, dry)
+        failed = quietly(publish, *args, True)
+        return failed if failed or dry else quietly(publish, *args, False)
 
     def only():
         return state["releases"][-1]
@@ -691,13 +719,25 @@ def self_test():
         ok("tag push check: no release is a go", quietly(check, Forgejo(base, "o/r", "good"), tag) is None)
         state["releases"].append({"id": 1, "tag_name": tag, "draft": True, "prerelease": False, "assets": []})
         ok("tag push check: a leftover draft is a go", quietly(check, Forgejo(base, "o/r", "good"), tag) is None)
+        state["releases"][0]["draft"] = False
+        ok("tag push check: a leftover that Forgejo published is a go", quietly(check, Forgejo(base, "o/r", "good"), tag) is None)
+        ok("a leftover that Forgejo published is completed", run(dist) is None and names(only()) == complete)
         ok("tag push check: a bad token is not a go",
            "HTTP 401" in (quietly(check, Forgejo(base, "o/r", "bad"), tag) or ""))
 
         reset()
+        fj = Forgejo(base, "o/r", "good")
+        ok("publish without a draft: refused", "0 drafts" in (quietly(publish, fj, tag, "abc", notes, dist, True, False, False) or ""))
+        ok("stage: succeeds", quietly(publish, fj, tag, "abc", notes, dist, True, False, True) is None)
+        ok("stage: complete, and still a draft", only()["draft"] and names(only()) == complete)
+        only()["assets"][0]["data"] = b"swapped"
+        ok("a draft changed after the stage step is not published",
+           "read-back" in (quietly(publish, fj, tag, "abc", notes, dist, True, False, False) or "") and only()["draft"])
+
+        reset()
         state["fail_upload"] = required_files(tag)[2]
         ok("upload fails halfway: the run fails", "HTTP 500" in (run(dist) or ""))
-        ok("upload fails halfway: still a draft, no checksum list", only()["draft"] and SUMS not in names(only()))
+        ok("upload fails halfway: no draft is left behind", not state["releases"])
         state["fail_upload"] = None
         ok("upload fails halfway: the retry publishes", run(dist) is None and not only()["draft"]
            and len(state["releases"]) == 1)
@@ -706,8 +746,7 @@ def self_test():
             reset()
             state["corrupt"] = victim
             ok(f"corrupted read-back of {victim}: the run fails", "different bytes" in (run(dist) or ""))
-            ok(f"corrupted read-back of {victim}: stays a draft without a checksum list",
-               only()["draft"] and SUMS not in names(only()))
+            ok(f"corrupted read-back of {victim}: no draft is left behind", not state["releases"])
 
         reset()
         state["releases"].append({"id": 1, "tag_name": "v3.0.0.0", "draft": False, "prerelease": False, "assets": [
@@ -763,24 +802,26 @@ def self_test():
         published_at = 1767225600  # that stamp
         public = f"{base}/public"
 
-        def due(hours):
-            with contextlib.redirect_stdout(io.StringIO()):
-                return alarm(fj, published_at + hours * 3600, public) is not None
+        def look(hours, url=f"{base}/ntfy"):
+            """(failure text or None, messages sent by this call)"""
+            before = len(state["posted"])
+            return quietly(alarm, fj, url, published_at + hours * 3600, public), len(state["posted"]) - before
 
-        ok("alarm: not before four hours", not due(3.9))
-        ok("alarm: missing on GitHub after four hours", due(4))
+        exe = f"TDPdf-{tag}-win-x64.exe"
+        ok("alarm: not before four hours", look(3.9) == (None, 0))
         for code in (403, 429, 500):
-            state["public"] = (code, b"{}")
-            ok(f"alarm: HTTP {code} from GitHub is unknown, not missing", not due(5))
-        state["public"] = (200, b"<html>")
-        ok("alarm: an odd answer is unknown", not due(5))
-        have = [{"name": SUMS}, {"name": f"TDPdf-{tag}-win-x64.exe"}]
-        state["public"] = (200, json.dumps({"draft": False, "assets": have}).encode())
-        ok("alarm: quiet when GitHub has the release", not due(5))
-        state["public"] = (200, json.dumps({"draft": False, "assets": have[:1]}).encode())
-        ok("alarm: a release without the exe counts as missing", due(5))
-        alarm_sent(fj, 1)
-        ok("alarm: once per release", not due(50) and state["releases"][0]["body"].startswith("Notes."))
+            state["public"] = {SUMS: code, exe: code}
+            ok(f"alarm: HTTP {code} from GitHub is unknown, not missing", look(5) == (None, 0))
+        state["public"] = {SUMS: 302, exe: 302}
+        ok("alarm: quiet when GitHub has the release", look(5) == (None, 0))
+        state["public"] = {SUMS: 302}
+        state["ntfy"] = 500
+        failed, _ = look(5)
+        ok("alarm: a message that was not taken fails the run and is not marked as sent",
+           "ntfy" in (failed or "") and "/ntfy" not in failed and ALARM_MARKER not in state["releases"][0]["body"])
+        state["ntfy"] = 200
+        ok("alarm: a release without the exe is missing", look(5) == (None, 1) and tag in state["posted"][-1][0])
+        ok("alarm: once per release", look(50) == (None, 0) and state["releases"][0]["body"].startswith("Notes."))
 
         reset()
         blob = f"{base}/blob"

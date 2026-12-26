@@ -182,7 +182,8 @@ def verify_exe(path, tag, work, tool="osslsigncode"):
     root = root_certificate(work)
     # The same root for the timestamp: a signature whose certificate lived three days needs it.
     r = subprocess.run([tool, "verify", "-CAfile", root, "-TSA-CAfile", root, "-in", path],
-                       capture_output=True, text=True, errors="replace", timeout=600)
+                       capture_output=True, text=True, errors="replace", timeout=600,
+                       env={"PATH": os.environ.get("PATH", "")})  # it parses a download: no token in its reach
     check_signature_report(r.returncode, r.stdout + r.stderr)
     if pe_file_version(path) != version_key(tag):
         raise Failure(f"the exe is version {pe_file_version(path)}, not {tag}")

@@ -28,26 +28,13 @@ jobs:
       FORGEJO_SERVER: ${{ github.server_url }}
       FORGEJO_REPO: ${{ github.repository }}
       FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_WRITE || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
-      HAS_NTFY: ${{ secrets.NTFY_URL != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: |
-            .forgejo/actions
-            build/ci
+          sparse-checkout: build/ci
 
+      # The script posts the alarm itself and marks the release only when ntfy took it.
       - name: Look for the public release
-        id: look
-        run: python3 -I build/ci/forgejo_release.py alarm
-
-      - uses: ./.forgejo/actions/ntfy-notify
-        if: steps.look.outputs.alarm == 'true'
-        with:
-          ntfy-url: ${{ secrets.NTFY_URL }}
-          title: TDPdf ${{ steps.look.outputs.tag }} is not public on GitHub
-
-      - name: Remember that the alarm went out
-        if: steps.look.outputs.alarm == 'true' && env.HAS_NTFY == 'true'
         env:
-          RELEASE_ID: ${{ steps.look.outputs.release_id }}
-        run: python3 -I build/ci/forgejo_release.py alarm-sent --release-id "$RELEASE_ID"
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+        run: python3 -I build/ci/forgejo_release.py alarm

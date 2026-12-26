@@ -114,7 +114,8 @@ TDPdf 3.0.1.0 and earlier ask GitHub's public releases listing instead, in the s
 **The request says nothing about you.** It carries no identifier, no document information and no
 machine name. It doesn't include your version number either: TDPdf downloads the latest public
 version number and compares it on your computer. As with any web request, the server that answers
-sees the internet address the request comes from. TDPdf follows no redirects from that address.
+sees the internet address the request comes from; tdpdf.com is delivered through Cloudflare, which
+sees it too. TDPdf follows no redirects from that address.
 
 **It never downloads or installs anything.** On a computer managed by your organisation, when
 TDPdf finds a newer version it asks Windows to check in with the management service early. The

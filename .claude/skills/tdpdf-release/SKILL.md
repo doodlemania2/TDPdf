@@ -72,7 +72,7 @@ git -C /Volumes/Data/repos/TDPdf push origin vx.y.z.w
 The tag must equal `<AssemblyVersion>` exactly (four parts, `v` prefix). `origin` is Forgejo; never push to
 the `github` remote. A tag push refuses to overwrite a published release.
 
-To **redo** a release in place (for example after a storage or fleet failure), do not re-tag. Run
+To **redo** a release in place (new files, for example after a bad build), do not re-tag. Run
 `fj run dispatch TDPdf release.yml main tag=vx.y.z.w`; it also accepts `skip_store=true`, `skip_intune=true`
 and `dry_run=true` (creates nothing; proves the token and the signing).
 
@@ -84,8 +84,8 @@ fj run list TDPdf
 
 The run summary has a table: **Signed** must say `yes`, **Forgejo release** `published`, **Storage** `all
 files copied`, **Intune** `dispatched to tdpdf-fleet`, **Store** `submitted`. A failed run also posts to ntfy.
-A red run with a published Forgejo release means storage failed: re-run it, or run `store.yml` for the tag,
-which copies the files again. Until storage is complete GitHub publishes nothing.
+A red run with a published Forgejo release means storage failed: run `store.yml` for the tag, which copies the
+same files. Do not re-run `release.yml` for that: it signs and publishes different ones. Until storage is complete GitHub publishes nothing.
 
 ## 4. Signing
 
@@ -170,7 +170,8 @@ Private repo `doodlemania2/tdpdf-site`, deployed to doodlessd. No action needed.
 
 - `site.yml` (tdpdf.com, including /download/, /changelog/ and `/version.json`, which the app's update check
   reads) rebuilds on `app-changed` and on a 15-minute fingerprint check of the latest release and
-  `.github/release-notes/`. It reads Forgejo and waits for GitHub to serve the same release.
+  `.github/release-notes/`. It reads Forgejo and refuses a release whose files are not in storage
+  (from 3.1.0.0 on; older ones on GitHub).
 - `docs.yml` (docs.tdpdf.com) rebuilds on `app-changed` and nightly.
 
 Verify (allow up to about 20 minutes after the release is published):

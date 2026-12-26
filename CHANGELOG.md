@@ -12,8 +12,8 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 
 ### Security and privacy
 
-- Redact Matches finds text in fonts that do not report a letter size, and tells you which pages it could not search. Words redacted in such a font are also cleaned from bookmarks and links.
-- Redaction is refused, with the page named, when part of a marked page cannot be read, so a file is not saved looking redacted when it is not.
+- Redact Matches finds text in fonts that do not report a letter size, and names pages where it found no text or could not read some of it. Words redacted in such a font are also cleaned from bookmarks and links.
+- When part of a marked page cannot be read, redaction names the page and stops, or offers to turn the page into an image, so a file is not saved looking redacted when it is not.
 - Adding a damaged, protected PDF from the page list no longer removes its protection.
 - Redacting part of a scanned picture inside a stamp or grouped drawing keeps the rest of the picture, and TDPdf asks before turning the page into an image. A stamp it cannot read is no longer removed without asking.
 - Search and Redact Matches find Hebrew and Arabic words however the PDF stores them, and bookmark titles are cleaned the same way.
@@ -32,7 +32,7 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 
 - TDPdf asks tdpdf.com, instead of GitHub, whether a newer version is available. The request still carries nothing about you.
 - **Command line:** a command refuses to write over a file it is reading (exit code 2), and `--split` keeps existing files (exit code 1) unless `--overwrite` is given.
-- Pressing Enter no longer confirms a prompt that deletes, discards or overwrites something, and Esc closes every dialog.
+- Pressing Enter no longer confirms a warning about deleting, discarding or overwriting something, and Esc closes TDPdf's dialogs.
 - Files made by splitting or extracting pages no longer show a digital signature from the original, which could not be valid for part of a file.
 
 ### Fixed
@@ -44,7 +44,7 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 - Adding a bookmark works in PDFs whose bookmark list is empty.
 - Text copied from rotated pages, sideways labels and Hebrew or Arabic lines comes out in reading order.
 - Hebrew typed into form fields prints, flattens and shows in other viewers the right way round.
-- The last session is no longer lost if TDPdf closes while restoring it or a network drive is offline, and opening a file during a restore no longer interrupts it.
+- The last session is no longer lost if TDPdf closes while restoring it or a network drive is offline for a few days, and opening a file during a restore no longer interrupts it.
 - Printed pages contain no transparency, which some printer drivers mishandle.
 - When several two-sided copies are printed, each copy starts on a new sheet.
 

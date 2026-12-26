@@ -26,7 +26,7 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'The-Doodle-Project/TDPdf'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # its osslsigncode is the one the report parser was tested with
     timeout-minutes: 230
     permissions:
       contents: write

@@ -22,8 +22,8 @@ name: release
 # token comes from build/ci/azure-oidc-token.sh (Forgejo OIDC token -> oidc-mint bridge -> Entra
 # client assertion), minted fresh right before each exchange.
 #
-# Order and dependencies: Forgejo release (draft until every file has been read back), storage
-# (SHA256SUMS.txt last), then Intune (needs Forgejo only) and the Store (needs Forgejo and
+# Order and dependencies: Forgejo draft (every file read back), storage (SHA256SUMS.txt last), the
+# draft published, then Intune (needs Forgejo only) and the Store (needs Forgejo and
 # storage). A storage failure turns the run red without stopping Intune. build/ci/forgejo_release.py
 # does the release and the copy.
 #
@@ -68,6 +68,11 @@ on:
 
 permissions:
   contents: read
+
+# Two runs for one tag would mix their files. The second waits.
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   # Stage 1: a tag push only hands over to a run on main. Nothing here signs or publishes.
@@ -323,7 +328,7 @@ jobs:
 
       - name: Warn if unsigned
         if: env.HAS_AZSIGN != 'true'
-        run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. The exe is UNSIGNED, so only a dry run can finish: nothing unsigned is released."
+        run: echo "::warning::The SIGN_CLIENT_ID / SIGN_TENANT_ID variables are not set. The exe is UNSIGNED, so only a dry run can finish. Nothing unsigned is released."
 
       # CycloneDX SBOM of the NuGet dependency graph (TDPdf.csproj, with the vendored PdfSharpCore project reference).
       # Pinned tool version. The native payloads (PDFium, DjVuLibre, Little CMS, Tesseract) are not NuGet packages and
@@ -365,11 +370,11 @@ jobs:
           ( cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt )
           ls -la dist
 
-      # Forgejo is the release home: tdpdf-fleet and tdpdf.com read it, and it stays a draft until
-      # every file has been uploaded, read back and compared. In a dry run this only checks the
-      # token and says what it would do.
-      - name: Create the Forgejo release
-        id: forgejo
+      # Forgejo is the release home: tdpdf-fleet and tdpdf.com read it. The release is filled as a draft
+      # that nobody sees, storage is filled next, and only then is it published, so a published release
+      # has its public files. In a dry run this only checks the token and says what it would do.
+      - name: Fill the Forgejo draft
+        id: stage
         timeout-minutes: 30
         env:
           FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_WRITE || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
@@ -379,7 +384,7 @@ jobs:
           extra=()
           [ -z "$SIGNED" ] || extra+=(--signed)
           [ "$DRY_RUN" != "true" ] || extra+=(--dry-run)
-          python3 -I .ci-main/build/ci/forgejo_release.py publish --tag "$TAG" --sha "$SHA" \
+          python3 -I .ci-main/build/ci/forgejo_release.py stage --tag "$TAG" --sha "$SHA" \
             --notes ".github/release-notes/${TAG}.md" --dist dist "${extra[@]}"
 
       # Every file of the release goes to public-read blob storage, SHA256SUMS.txt last:
@@ -407,6 +412,18 @@ jobs:
       - name: Say what would go to storage
         if: env.DRY_RUN == 'true'
         run: python3 -I .ci-main/build/ci/forgejo_release.py mirror --tag "$TAG" --dir dist --dry-run
+
+      # Also after a storage failure: Intune needs Forgejo only.
+      - name: Publish the Forgejo release
+        id: forgejo
+        if: env.DRY_RUN != 'true' && steps.sign.outputs.signed == 'true'
+        timeout-minutes: 30
+        env:
+          FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_WRITE || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I .ci-main/build/ci/forgejo_release.py publish --tag "$TAG" --sha "$SHA" \
+            --notes ".github/release-notes/${TAG}.md" --dist dist --signed
 
       # Intune deployment lives in the private repo doodlemania2/tdpdf-fleet. This starts its
       # deploy.yml on main through the Forgejo API with the tag; it downloads the exe from the
@@ -470,7 +487,7 @@ jobs:
       - name: Fail if the release did not reach storage
         if: env.DRY_RUN != 'true' && steps.azure.outcome == 'failure'
         run: |
-          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Re-run this workflow, or run store.yml for the tag."
+          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Run store.yml for the tag: it copies the same files. Re-running this workflow would sign and publish different ones."
           exit 1
 
       - name: Summary
@@ -485,7 +502,7 @@ jobs:
             echo "|---|---|"
             echo "| Version (from csproj) | ${VERSION:-n/a} |"
             echo "| Signed | ${{ steps.sign.outputs.signed == 'true' && 'yes: Azure Artifact Signing (publicly trusted)' || 'NO: unsigned' }} |"
-            echo "| Forgejo release | ${{ steps.forgejo.outcome == 'success' && (github.event.inputs.dry_run == 'true' && 'dry run: nothing created' || 'published') || (steps.forgejo.outcome == 'failure' && 'FAILED: see the step log' || 'skipped') }} |"
+            echo "| Forgejo release | ${{ steps.forgejo.outcome == 'success' && 'published' || ((steps.stage.outcome == 'failure' || steps.forgejo.outcome == 'failure') && 'FAILED: see the step log' || (github.event.inputs.dry_run == 'true' && 'dry run: nothing created' || 'skipped')) }} |"
             echo "| Storage (public files) | ${{ steps.azure.outcome == 'success' && 'all files copied; GitHub publishes from them' || (steps.azure.outcome == 'failure' && 'FAILED: see the step log' || 'skipped') }} |"
             echo "| Intune | ${{ steps.fleet.outcome == 'success' && 'dispatched to tdpdf-fleet' || 'not dispatched' }} |"
             echo "| Store | ${{ steps.store.outcome == 'success' && 'submitted' || (steps.store.outcome == 'failure' && 'FAILED: see the Store step log; the release and Intune were not affected' || 'skipped') }} |"
