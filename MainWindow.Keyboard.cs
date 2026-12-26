@@ -333,7 +333,9 @@ namespace TDPdf
                 e.Handled = true;
                 return true;
             }
-            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+            // Text selected in the find bar or another field is what Ctrl+C means there.
+            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control
+                     && Keyboard.FocusedElement is not TextBox { SelectionLength: > 0 })
             {
                 CopyMarksOrText();
                 e.Handled = true;
@@ -366,7 +368,8 @@ namespace TDPdf
                 e.Handled = true;
                 return true;
             }
-            if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
+            // In a text surface Ctrl+A selects that field's text, not the page's.
+            if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control && !IsTypingTarget())
             {
                 SelectAllText();
                 e.Handled = true;

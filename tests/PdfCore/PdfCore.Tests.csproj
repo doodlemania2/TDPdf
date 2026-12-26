@@ -73,6 +73,7 @@
     <Compile Include="..\..\Services\TextAngle.cs" />
     <Compile Include="..\..\Services\PdfBoxExtent.cs" />
     <Compile Include="..\..\Services\SearchCoverage.cs" />
+    <Compile Include="..\..\Services\UnappliedMarks.cs" />
     <Compile Include="..\..\Services\TextRunService.cs" />
     <Compile Include="..\..\Services\TableExtractor.cs" />
     <Compile Include="..\..\Services\PdfTextEdit.cs" />

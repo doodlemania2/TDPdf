@@ -81,7 +81,19 @@ namespace TDPdf
             if (!ctx.IsDirty)
             {
                 string? clean = WindowHandover.SourcePath(ctx.OriginalPath, ctx.CurrentFile);
-                if (clean is not null && File.Exists(clean)) return HandOverPath(ctx, clean);
+                if (clean is not null && File.Exists(clean))
+                {
+                    // Every caller lets go of this tab afterwards, and its marks with it.
+                    if (ctx.RedactionMarkCount > 0
+                        && TdpDialog.ShowYesNo(this, UnappliedMarks.MovingTab(ctx.DisplayName, ctx.RedactionMarkCount),
+                            "Move Without Redacting", "Cancel",
+                            "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true) != MessageBoxResult.Yes)
+                    {
+                        Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
+                        return null;
+                    }
+                    return HandOverPath(ctx, clean);
+                }
             }
             if (ctx.OriginalPath is null)
             {

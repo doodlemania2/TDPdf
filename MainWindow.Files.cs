@@ -387,11 +387,6 @@ namespace TDPdf
 
             RenderPage(pageIndex);
             ApplyZoom();
-            if (_searchBar is not null && _searchBar.Visibility == Visibility.Visible
-                && _allSearchRects.Count > 0)
-            {
-                HighlightSearchResultsOnCurrentPage();
-            }
         }
 
         private async void RenderPage(int pageIndex)
@@ -492,6 +487,8 @@ namespace TDPdf
                     RenderAdditionalPages(pageIndex);
                     RenderPageLinks(pageIndex, linkBitmapW, linkBitmapH);
                     RenderFormFields(pageIndex, linkBitmapW, linkBitmapH);
+                    // The scroll that came with a page change was counted while the old page was still up.
+                    if (_viewMode == ViewMode.Grid) UpdateGridCurrentPageCounter();
                     // #399: the page bitmap is on screen and the panel is sized, which is the
                     // earliest moment the ScrollViewer's extent is real — so this is where a
                     // re-activated tab's own zoom and scroll offsets are put back.

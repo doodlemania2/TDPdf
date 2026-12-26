@@ -1651,6 +1651,7 @@ namespace TDPdf
             // same reason as the polygon vertices below: these are coordinates on THIS document's
             // pages, and a mark leaking across a tab switch would redact the wrong file.
             public readonly Dictionary<int, List<Rect>> RedactionMarks = new();
+            public int RedactionMarkCount => RedactionMarks.Values.Sum(list => list.Count);
 
             // Send for Signature's recipients and placed fields (MainWindow.ESignature*.cs). Per-tab
             // for the same reason as the marks above: the fields are positions on THIS document's
@@ -1693,6 +1694,7 @@ namespace TDPdf
 
             public readonly Dictionary<int, List<(double left, double bottom, double right, double top)>> AllSearchRects = new();
             public readonly List<int> SearchResultPages = new();
+            public int SearchHits;
             // Pages the last search could not vouch for, with the file it searched: stale for any other.
             public (string? File, IReadOnlyDictionary<int, TDPdf.Services.SearchGap> Pages) SearchGaps =
                 (null, new Dictionary<int, TDPdf.Services.SearchGap>());
@@ -2191,14 +2193,12 @@ namespace TDPdf
         {
             CommitActiveTextBox();
             CaptureViewState();
-            int dirtyCount = _tabs.Count(t => t.Doc is not null && t.IsDirty);
-            if (dirtyCount > 0)
+            var open = _tabs.Append(_ctx).Distinct().Where(t => t.Doc is not null).ToList();   // the active tab is not always in _tabs yet
+            var marked = open.Where(t => t.RedactionMarkCount > 0).ToList();
+            if (UnappliedMarks.ClosingWindow(open.Count(t => t.IsDirty), marked.Count, marked.Sum(t => t.RedactionMarkCount)) is { } closing)
             {
-                var msg = dirtyCount == 1
-                    ? "You have unsaved changes. Close TDPdf without saving?"
-                    : $"You have unsaved changes in {dirtyCount} open files. Close TDPdf without saving?";
-                var res = TdpDialog.ShowYesNo(this, msg,
-                    "Close Without Saving", "Cancel",
+                var res = TdpDialog.ShowYesNo(this, closing.Text,
+                    closing.Accept, "Cancel",
                     "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes)
                 {
@@ -4843,7 +4843,7 @@ namespace TDPdf
         // header there for why that is fail-closed rather than best-effort.
 
         /// <summary>Redaction marks pending across the whole document.</summary>
-        private int PendingRedactionCount => _redactionMarks.Values.Sum(list => list.Count);
+        private int PendingRedactionCount => _ctx.RedactionMarkCount;
 
         /// <summary>
         /// The on-canvas look of a redaction mark: translucent red under a dashed red border.
@@ -6593,6 +6593,7 @@ namespace TDPdf
                 RestorePolyPreview(pageIndex);
                 RestoreMeasurement(pageIndex);
                 ApplyTextSelectionQuads(pageIndex);
+                RestoreSearchHighlights(pageIndex);
                 return;
             }
 
@@ -6858,6 +6859,7 @@ namespace TDPdf
             // Flowing text-selection quads live on this canvas too and were wiped by the clear;
             // repaint them last so they sit on top and survive every re-render.
             ApplyTextSelectionQuads(pageIndex);
+            RestoreSearchHighlights(pageIndex);
             // A selection of several marks has no single border to re-add: rebuild its outlines.
             RestoreMultiSelectionChrome(pageIndex);
             // A selected picture's box and handles (#244).
@@ -8486,10 +8488,6 @@ namespace TDPdf
 
                 PagePreviewPanel.ScrollToTop();
                 RenderPage(PageList.SelectedIndex);
-                // Re-highlight search results on this page if a search is active
-                if (_searchBar is not null && _searchBar.Visibility == Visibility.Visible
-                    && _allSearchRects.Count > 0)
-                    HighlightSearchResultsOnCurrentPage();
             }
         }
 

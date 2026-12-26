@@ -16,8 +16,9 @@ internal static class PromptDefaults
     /// <summary>File, and text found only inside that prompt's call.</summary>
     private static readonly (string File, string Text)[] SafeByDefault =
     [
-        ("MainWindow.Sidebar.cs", "\"Close Without Saving\""),
-        ("MainWindow.xaml.cs", "\"Close Without Saving\""),
+        ("MainWindow.Sidebar.cs", "closing.Accept"),
+        ("MainWindow.xaml.cs", "closing.Accept"),
+        ("MainWindow.TabDrag.cs", "\"Move Without Redacting\""),
         ("MainWindow.xaml.cs", "\"Redact Permanently\", \"Cancel\""),
         ("MainWindow.xaml.cs", "\"Rasterise and Redact\""),
         ("MainWindow.xaml.cs", "\"Unapplied Redactions\""),

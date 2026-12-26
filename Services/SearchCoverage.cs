@@ -123,6 +123,16 @@ namespace TDPdf.Services
             return (pages.Count == 1 ? "page " : "pages ") + string.Join(", ", ranges) + more;
         }
 
+        /// <summary>
+        /// The search bar's line for a finished search: the match count, and the pages it cannot vouch for.
+        /// </summary>
+        internal static string Status(int hits, int pages, IReadOnlyDictionary<int, SearchGap> gaps)
+        {
+            string count = hits == 0 ? "No matches" : $"{hits} match{(hits == 1 ? "" : "es")} ({pages} page{(pages == 1 ? "" : "s")})";
+            string note = Note(gaps);
+            return note.Length == 0 ? count : $"{count}. {note}";
+        }
+
         /// <summary>The short note after a search's match count; empty when every page was searched.</summary>
         internal static string Note(IReadOnlyDictionary<int, SearchGap> gaps)
         {

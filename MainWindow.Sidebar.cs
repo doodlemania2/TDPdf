@@ -629,12 +629,13 @@ namespace TDPdf
             // it was switched away from, so there is nothing to capture; activating it would only
             // tear down the tab the user is working in, and strand them on this one on Cancel.
             // The prompt names the file because the document it is about may not be on screen.
-            if (ctx.Doc is not null && ctx.IsDirty)
+            // Redaction marks count too: they are not unsaved changes, but whoever drew them may think the
+            // content is already gone.
+            string name = string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName;
+            if (ctx.Doc is not null && UnappliedMarks.ClosingTab(name, ctx.IsDirty, ctx.RedactionMarkCount) is { } closing)
             {
-                string name = string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName;
-                var res = TdpDialog.ShowYesNo(this,
-                    $"\"{name}\" has unsaved changes.",
-                    "Close Without Saving", "Cancel",
+                var res = TdpDialog.ShowYesNo(this, closing.Text,
+                    closing.Accept, "Cancel",
                     "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes) return;
                 if (!_tabs.Contains(ctx)) return;   // the modal pumped messages; it may be gone

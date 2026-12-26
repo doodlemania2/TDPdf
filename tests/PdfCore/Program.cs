@@ -300,6 +300,7 @@ PureLogic.Run(Check);
 LineAngleSnapTests.Run(Check);
 SettingsShortcutTests.Run(Check);
 PromptDefaults.Run(Check);
+HandTestFaults.Run(Check);
 InstallLockTests.Run(Check, tmp);
 CleanupSecurity.Run(Check, tmp);
 OutputGuardTests.Run(Check, tmp);
