@@ -66,7 +66,7 @@ namespace TDPdf
                 box, rotation, canvasBounds.X, canvasBounds.Y, canvasBounds.Width, canvasBounds.Height, dims.w, dims.h);
 
             // A page PDFium cannot rewrite without damaging other content (spot colour, gradients,
-            // inline images, soft masks): the picture can still go over the area, but the text under
+            // inline images, soft masks, some text): the picture can still go over the area, but the text under
             // it cannot be taken out. Say so and let the user decide.
             bool removeContent = true;
             var hazard = PdfContentInspector.Inspect(page);

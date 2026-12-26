@@ -75,7 +75,7 @@ namespace TDPdf.Services
             }
 
             // The same gate redaction uses, for the same reason: regenerating a content stream
-            // discards non-device colour, shadings, inline images and soft masks. Editing one word
+            // discards non-device colour, shadings, inline images, soft masks and some text. Editing one word
             // on a CMYK invoice is not worth recolouring the rest of it, and here there IS a good
             // fallback — the overlay this feature replaces.
             var unsafePages = new List<string>();

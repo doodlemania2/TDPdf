@@ -492,7 +492,7 @@ jobs:
       - name: Fail if the release did not reach storage
         if: env.DRY_RUN != 'true' && steps.azure.outcome == 'failure'
         run: |
-          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Published on Forgejo: run store.yml for the tag (skip_store=true if this run had it), which copies the same files. Still a draft there: re-run this workflow. Re-running this workflow would sign and publish different ones."
+          echo "::error::$TAG is on Forgejo but not complete in storage (see 'Copy the release to storage'). Until it is, GitHub gets no public release and the Store is not updated. Published on Forgejo: run store.yml for the tag (skip_store=true if this run had it), which copies the same files; do not re-run this workflow, which would sign different ones. Still a draft there: re-run this workflow."
           exit 1
 
       - name: Summary

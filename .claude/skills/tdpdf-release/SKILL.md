@@ -86,7 +86,7 @@ The run summary has a table: **Signed** must say `yes`, **Forgejo release** `pub
 files copied`, **Intune** `dispatched to tdpdf-fleet`, **Store** `submitted`. A failed run also posts to ntfy.
 A red run with a published Forgejo release means storage failed: run `store.yml` for the tag, which copies the
 same files (pass `skip_store=true` if the failed run had it or `MSSTORE_ENABLED` is not `true`). In storage but still a draft on Forgejo: run `store.yml`
-with `finish_draft=true`. Do not re-run `release.yml` for that: it signs and publishes different ones. A failed re-release of an already published tag is the exception: re-run `release.yml` until it is green. Until storage is complete GitHub publishes nothing.
+with `finish_draft=true`. Do not re-run `release.yml` for that: it signs and publishes different ones. A re-release of a published tag whose Forgejo publish step failed is the exception: re-run `release.yml` until it is green. Until storage is complete GitHub publishes nothing.
 
 ## 4. Signing
 

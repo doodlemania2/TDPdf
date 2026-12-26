@@ -39,6 +39,14 @@ internal static class RedactCoverage
         Check("drawn font: the page is flagged", Inspect(src) == ContentHazard.DrawnFont, Inspect(src).ToString());
         Check("drawn font: a page in an ordinary font is not", Inspect(sound) == ContentHazard.None, Inspect(sound).ToString());
 
+        foreach (var (mode, want) in new[] { ("0", ContentHazard.None), ("3", ContentHazard.None), ("7", ContentHazard.TextClip), ("4", ContentHazard.TextClip) })
+        {
+            // The letters let only their own shape of the bar behind them show; rewritten, the whole bar would.
+            string p = Path.Combine(tmp, $"textclip-{mode}.pdf");
+            Write(p, Times, $"q BT /F1 90 Tf {mode} Tr 72 450 Td (CLIP) Tj ET 0 g 50 400 400 60 re f Q");
+            Check($"text mode {mode}: {(want == ContentHazard.None ? "not flagged" : "flagged as a clip")}", Inspect(p) == want, Inspect(p).ToString());
+        }
+
         // How dark the line at height y is, 0 to 1.
         double Ink(string path, int y)
         {

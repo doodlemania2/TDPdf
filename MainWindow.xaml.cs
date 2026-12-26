@@ -5222,7 +5222,7 @@ namespace TDPdf
             if (rects.Count == 0) { SetStatus("Redact: nothing marked"); return; }
 
             // Pre-flight. PDFium's content generator silently discards non-device colour, shadings,
-            // inline images and soft masks from any stream it rewrites, so removing one object from
+            // inline images, soft masks and some text from any stream it rewrites, so removing one object from
             // a page carrying those can recolour or delete something else on it. Those pages can
             // only be redacted by rasterising, which the user has to agree to.
             var raster = new HashSet<int>();

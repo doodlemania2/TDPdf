@@ -25,6 +25,8 @@ namespace TDPdf.Services
         Unparseable = 1 << 4,
         /// <summary>Text in a Type 3 font, whose letters are small drawings.</summary>
         DrawnFont = 1 << 5,
+        /// <summary>Text used as a clip (rendering modes 4 to 7).</summary>
+        TextClip = 1 << 6,
     }
 
     /// <summary>
@@ -45,6 +47,8 @@ namespace TDPdf.Services
     ///   * <b>ExtGState beyond ca/CA/BM</b>, which includes soft masks.
     ///   * <b>All text in a Type 3 font.</b> <c>ProcessText</c> writes only Type 1, TrueType and
     ///     composite fonts, so removing one word blanks every such line in the stream.
+    ///   * <b>Text used as a clip.</b> What the letters cut out is then drawn whole, so content
+    ///     the page hides comes into view. (Clips made of paths are kept.)
     ///
     /// On a scanned page — one image and one text run — none of that is present and the risk is
     /// nil. On a CMYK-printed form, a chart with a gradient, or an invoice with spot colour,
@@ -142,6 +146,11 @@ namespace TDPdf.Services
                             found |= ContentHazard.DrawnFont;
                         break;
 
+                    case "Tr":
+                        if (op.Operands.Count > 0 && op.Operands[0] is not CInteger { Value: >= 0 and < 4 })
+                            found |= ContentHazard.TextClip;
+                        break;
+
                     case "gs":
                         if (FirstName(op) is string gsName && ExtGStateHasSoftMask(page, gsName))
                             found |= ContentHazard.SoftMask;
@@ -219,12 +228,13 @@ namespace TDPdf.Services
         {
             if (hazard == ContentHazard.None) return "no hazards";
 
-            var parts = new List<string>(6);
+            var parts = new List<string>(7);
             if (hazard.HasFlag(ContentHazard.NonDeviceColor)) parts.Add("non-RGB colour (CMYK, spot or ICC)");
             if (hazard.HasFlag(ContentHazard.Shading)) parts.Add("a gradient");
             if (hazard.HasFlag(ContentHazard.InlineImage)) parts.Add("an inline image");
             if (hazard.HasFlag(ContentHazard.SoftMask)) parts.Add("a soft mask");
             if (hazard.HasFlag(ContentHazard.DrawnFont)) parts.Add("a font whose letters are drawings");
+            if (hazard.HasFlag(ContentHazard.TextClip)) parts.Add("text used as a cut-out");
             if (hazard.HasFlag(ContentHazard.Unparseable)) parts.Add("content this build cannot read");
 
             return parts.Count == 1
