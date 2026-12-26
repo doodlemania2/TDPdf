@@ -18,6 +18,7 @@ Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's 
 - Closing a tab or the window, or moving a tab to another window, asks first when redaction marks were never applied, and says that the marked content is still in the file.
 - A signature, text box, highlight or drawing added after a redaction is saved where it was placed. On some pages it was saved much smaller, in another corner.
 - Redacting keeps the highlights, text and signatures you added elsewhere since you opened the file, and values typed into form fields. They were dropped, even when already saved. Those that touch a marked area are removed, and the question before redacting says how many.
+- Keyboard shortcuts work right after a redaction, a save or any other operation that locks the window for a moment. Sometimes they did nothing until the next click.
 - In a narrow window the tool bars no longer cover the search box.
 - In grid view the page box and page size are those of the page on screen. They could name another page.
 - When part of a marked page cannot be read, redaction names the page and stops, or offers to turn the page into an image, so a file is not saved looking redacted when it is not.

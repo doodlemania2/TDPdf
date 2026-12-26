@@ -46,6 +46,7 @@
     <!-- THE REAL SHIPPING FILE. Compiled in, not duplicated. -->
     <Compile Include="..\..\Services\PdfiumInterop.cs" />
     <Compile Include="..\..\Services\RedactionOverlay.cs" />
+    <Compile Include="..\..\Services\BusyFocus.cs" />
     <Compile Include="..\..\Services\PdfiumInterop.Images.cs" />
     <Compile Include="..\..\Services\PdfImageObjects.cs" />
     <Compile Include="..\..\Services\PicturePlacement.cs" />

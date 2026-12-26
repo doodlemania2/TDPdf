@@ -949,9 +949,19 @@ namespace TDPdf
             }
 
             _isFileOperationBusy = isBusy;
+            if (isBusy) _busyFocus.Begin(Keyboard.FocusedElement);
             IsEnabled = !isBusy;
             SetBusy(isBusy, status);
+            if (!isBusy
+                && _busyFocus.End(Keyboard.FocusedElement, IsActive, this, CanTakeFocusBack) is { } target)
+                Keyboard.Focus(target);
         }
+
+        // The one place that disables the window, so also the one place that gives the keyboard back.
+        private readonly BusyFocus<IInputElement> _busyFocus = new();
+
+        private bool CanTakeFocusBack(IInputElement element) =>
+            element is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } ui && GetWindow(ui) == this;
 
 
         // ============================================================
