@@ -467,7 +467,9 @@ namespace TDPdf.Services
 
                 Telemetry.TrackEvent(ownerRestricted ? "File.OpenUnlockedByPdfium" : "File.OpenRepairedByPdfium");
 
-                bool wasProtected = ownerRestricted || FileHasEncryption(path);
+                // The careful scan: a damaged file can keep /Encrypt where the quick one does not look, and the
+                // copy has lost the protection either way, so the save has to say so.
+                bool wasProtected = ownerRestricted || PdfEncryptionScan.SourceMayBeProtected(path);
                 return new PdfOpenResult(document, path, repairedPath, openedReadOnly: false,
                     wasProtected: wasProtected, restrictionsRemoved: wasProtected,
                     repairedByPdfium: true);

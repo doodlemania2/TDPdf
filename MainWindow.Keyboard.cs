@@ -15,8 +15,8 @@ namespace TDPdf
         // ============================================================
 
         /// <summary>
-        /// #153: the four chords whose key is identified by a PUNCTUATION character — document
-        /// zoom in / out (Ctrl) and app-wide chrome size up / down (Ctrl+Shift). A
+        /// #153: the chords whose key is identified by a PUNCTUATION character — document
+        /// zoom in / out (Ctrl), app-wide chrome size up / down (Ctrl+Shift) and Settings (Ctrl+,). A
         /// <c>KeyBinding</c> can only match a virtual key, i.e. a key position, which is a US
         /// layout assumption; these match the character the key actually types on whatever layout
         /// is active. The numpad twins stay as KeyBindings in MainWindow.xaml — the numpad is
@@ -58,6 +58,16 @@ namespace TDPdf
                 ChangeZoomByCommand(ZoomChange.Out);
                 return true;
             }
+            bool shift = mods.HasFlag(ModifierKeys.Shift);
+            if (mods.HasFlag(ModifierKeys.Control)
+                && SettingsShortcut.Matches(KeyLayout.CharFor(e.Key, shift), e.Key == Key.OemComma,
+                    ctrl: true, shift, mods.HasFlag(ModifierKeys.Alt)))
+            {
+                CommitActiveTextBox();
+                // After this key press is done with: the dialog runs its own message loop.
+                Dispatcher.BeginInvoke(new Action(ShowSettingsDialog));
+                return true;
+            }
             return false;
         }
 
@@ -89,6 +99,7 @@ namespace TDPdf
             // While the visual keyboard is showing, holding Ctrl / Shift / Alt previews that
             // modifier layer on the board. (upstream KillerPDF v1.6.4)
             KbSyncLayerFromModifiers();
+            OnShiftDuringLineDrag(e);
 
             // #153: the punctuation zoom / app-size chords, matched by the character the key TYPES
             // on the active layout rather than by its US position. Handled here, ABOVE the typing
@@ -322,7 +333,9 @@ namespace TDPdf
                 e.Handled = true;
                 return true;
             }
-            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+            // Text selected in the find bar or another field is what Ctrl+C means there.
+            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control
+                     && Keyboard.FocusedElement is not TextBox { SelectionLength: > 0 })
             {
                 CopyMarksOrText();
                 e.Handled = true;
@@ -355,7 +368,8 @@ namespace TDPdf
                 e.Handled = true;
                 return true;
             }
-            if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
+            // In a text surface Ctrl+A selects that field's text, not the page's.
+            if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control && !IsTypingTarget())
             {
                 SelectAllText();
                 e.Handled = true;

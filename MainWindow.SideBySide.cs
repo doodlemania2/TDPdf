@@ -71,13 +71,14 @@ namespace TDPdf
         }
 
         /// <summary>Starts another TDPdf window on <paramref name="path"/>; returns its process id or null.</summary>
-        private int? StartSeparateWindow(string path, bool readOnly, Box? bounds)
+        private int? StartSeparateWindow(string path, bool readOnly, Box? bounds, int? page = null, string? name = null)
         {
             try
             {
                 // ProcessPath, not Assembly.Location: that is empty for a single-file exe.
                 var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-                foreach (var a in WindowLaunch.BuildArgs(path, readOnly, bounds)) psi.ArgumentList.Add(a);
+                foreach (var a in WindowLaunch.BuildArgs(path, readOnly, bounds, page)) psi.ArgumentList.Add(a);
+                if (WindowHandover.NameArgument(path, name) is { } nameArg) psi.ArgumentList.Add(nameArg);
                 using var p = Process.Start(psi);
                 return p?.Id;
             }
@@ -104,7 +105,7 @@ namespace TDPdf
             string? path = await ResolveTransferPathAsync(ctx);
             if (path is null) return;   // declined or failed; ResolveTransferPathAsync said why
             string name = ctx.DisplayName;
-            if (StartSeparateWindow(path, readOnly: false, p.Partner) is not int pid) return;
+            if (StartSeparateWindow(path, readOnly: false, p.Partner, name: name) is not int pid) return;
             ApplySplitBounds(p.This);
             _splitPartnerPid = pid; _splitPartnerIsView = false;
             Telemetry.TrackEvent("SplitView.Opened", new Dictionary<string, string> { ["Kind"] = "MoveTab" });

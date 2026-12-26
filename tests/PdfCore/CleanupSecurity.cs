@@ -32,7 +32,8 @@ internal static class CleanupSecurity
 
         // ── sweep policy ───────────────────────────────────────────────────────────────────
         var now = new DateTime(2026, 11, 9, 12, 0, 0, DateTimeKind.Utc);
-        string leftover = Path.GetFileName(named);
+        string Legacy(string tag) => Path.Combine(dir, $"tdpdf_{tag}_{Guid.NewGuid():N}.pdf");   // what versions up to 3.0.1.0 wrote
+        string leftover = Path.GetFileName(Legacy("clean"));
         Check("alone: a 2 h old leftover is swept",
               TempFilePolicy.ShouldSweep(leftover, now.AddHours(-2), now, otherInstanceRunning: false), "");
         Check("alone: a fresh file is kept",
@@ -45,11 +46,11 @@ internal static class CleanupSecurity
               !TempFilePolicy.ShouldSweep("notes.pdf", now.AddYears(-1), now, otherInstanceRunning: false), "");
 
         // ── sweep on disk ──────────────────────────────────────────────────────────────────
-        string old1 = TempFilePolicy.NewPath("dec", dir);
-        string old2 = TempFilePolicy.NewPath("temp", dir);
-        string fresh = TempFilePolicy.NewPath("undo", dir);
+        string old1 = Legacy("dec");
+        string old2 = Legacy("temp");
+        string fresh = Legacy("undo");
         string user = Path.Combine(dir, "mine.pdf");
-        string locked = TempFilePolicy.NewPath("repair", dir);
+        string locked = Legacy("repair");
         foreach (var f in new[] { old1, old2, fresh, user, locked }) File.WriteAllText(f, "x");
         foreach (var f in new[] { old1, old2, user, locked }) File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-2));
         int removed = TempFilePolicy.Sweep(dir, DateTime.UtcNow, otherInstanceRunning: false, isLocked: p => p == locked);
@@ -59,6 +60,8 @@ internal static class CleanupSecurity
               File.Exists(fresh) && File.Exists(user) && File.Exists(locked), "");
         Check("sweep of a missing folder does not throw",
               TempFilePolicy.Sweep(Path.Combine(dir, "nope"), DateTime.UtcNow, false) == 0, "");
+
+        OwnedNames(Check, Path.Combine(tmp, "tempowner"));
 
         // ── zip extraction folders ─────────────────────────────────────────────────────────
         DateTime t0 = DateTime.UtcNow;
@@ -148,5 +151,76 @@ internal static class CleanupSecurity
               && ProtectedSave.ImpactMessage(ProtectedSave.Impact.Downgraded, "a.pdf", null).Contains("a.pdf"), "");
 
         try { Directory.Delete(dir, true); } catch { }
+    }
+
+    /// <summary>Working copies whose name says which process wrote them, and copies replaced while in use.</summary>
+    private static void OwnedNames(Action<string, bool, string> Check, string dir)
+    {
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        var now = DateTime.UtcNow;
+
+        // A process that has really ended, and this one.
+        int endedPid; uint endedAt;
+        using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet", "--version") { RedirectStandardOutput = true, UseShellExecute = false })!)
+        {
+            endedPid = p.Id;
+            endedAt = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+        }
+        string Named(string tag, string id) => Path.Combine(dir, $"tdpdf_{tag}_{id}.pdf");
+        string mine = TempFilePolicy.NewPath("dec", dir);
+        string crashed = Named("dec", TempFileOwner.Format(endedPid, endedAt));
+        string reused = Named("dec", TempFileOwner.Format(Environment.ProcessId, 1_000_000_000));   // this id, but another start time
+        string foreign = Path.GetFileName(mine);
+        foreign = Path.Combine(dir, foreign[..18] + (foreign[18] == '0' ? '1' : '0') + foreign[19..]);   // one digit of the computer changed
+
+        Check("temp owner: a new copy names this process, in a form older versions also recognise",
+              TempFileOwner.Parse(Path.GetFileName(mine)[10..42]) is { } o && o.ProcessId == Environment.ProcessId
+              && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(mine), @"^tdpdf_[a-z][a-z_]*_[0-9a-f]{32}\.pdf$"), mine);
+        Check("temp owner: two copies never share a name", TempFilePolicy.NewPath("dec", dir) != mine, "");
+        bool guidsAreUnknown = true;
+        for (int i = 0; i < 2000; i++) guidsAreUnknown &= TempFileOwner.Parse(Guid.NewGuid().ToString("N")) is null;
+        Check("temp owner: an ordinary GUID is never read as a process", guidsAreUnknown, "");
+        Check("temp owner: a copy made on another computer names nobody here",
+              TempFileOwner.StateOf(Path.GetFileName(foreign)[10..42]) == TempOwnerState.Unknown, foreign);
+
+        foreach (var f in new[] { mine, crashed, reused, foreign }) File.WriteAllText(f, "x");
+        File.SetLastWriteTimeUtc(mine, now.AddDays(-30));   // open for a month in a running window
+        int removed = TempFilePolicy.Sweep(dir, now, otherInstanceRunning: true);
+        Check("sweep: a crashed TDPdf's copy goes at once, even with another TDPdf running", !File.Exists(crashed), $"removed {removed}");
+        Check("sweep: a later process with the same id does not protect it", !File.Exists(reused), "");
+        Check("sweep: a running TDPdf's copy stays however old it is", File.Exists(mine), "");
+        string oldCrop = Path.Combine(dir, $"tdpdf_dec_{Guid.NewGuid():N}.crop-{Guid.NewGuid():N}.pdf");   // what a crop left up to 3.0.1.0
+        File.WriteAllText(oldCrop, "x"); File.SetLastWriteTimeUtc(oldCrop, now.AddDays(-8));
+        TempFilePolicy.Sweep(dir, now, otherInstanceRunning: true);
+        Check("sweep: a crop's leftover from an older version is collected", !File.Exists(oldCrop), "");
+        Check("sweep: a fresh copy of unknown origin stays", File.Exists(foreign) && removed == 2, $"removed {removed}");
+
+        // Handed to another window: this process may be long gone while that window has it open.
+        string handed = TempFilePolicy.CopyForAnotherWindow(mine, dir);
+        Check("hand-over: the copy has the content, names no process and counts as new",
+              File.ReadAllText(handed) == "x" && TempFilePolicy.IsOurs(handed, dir)
+              && TempFileOwner.StateOf(Path.GetFileName(handed)[13..45]) == TempOwnerState.Unknown
+              && !TempFilePolicy.ShouldSweep(Path.GetFileName(handed), File.GetLastWriteTimeUtc(handed), now, otherInstanceRunning: false), handed);
+
+        // Superseded copies: gone at once, or with the next one when a render still had it open.
+        var set = new TempFileSet();
+        string first = TempFilePolicy.NewPath("clean", dir), second = TempFilePolicy.NewPath("clean", dir), notOwned = Path.Combine(dir, "mine.pdf");
+        foreach (var f in new[] { first, second, notOwned }) File.WriteAllText(f, "x");
+        set.Track(first); set.Track(second);
+        set.Retire(first);
+        Check("retire: the replaced copy is deleted and no longer owned", !File.Exists(first) && !set.Contains(first) && File.Exists(second), "");
+        set.Retire(notOwned);
+        Check("retire: a file the tab does not own is never deleted", File.Exists(notOwned), "");
+
+        string busy = TempFilePolicy.NewPath("clean", dir), next = TempFilePolicy.NewPath("clean", dir);
+        foreach (var f in new[] { busy, next }) { File.WriteAllText(f, "x"); set.Track(f); }
+        set.Retire(busy, _ => false);   // still open somewhere
+        Check("retire: a copy that cannot be deleted yet stays owned", set.Contains(busy) && File.Exists(busy), "");
+        set.Retire(next);
+        Check("retire: the next one takes the earlier one with it, and leaves the copy in use alone",
+              !File.Exists(busy) && !set.Contains(busy) && !File.Exists(next) && File.Exists(second) && set.Contains(second), "");
     }
 }

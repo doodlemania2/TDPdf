@@ -45,6 +45,8 @@
     <ProjectReference Include="..\..\third_party\PdfSharpCore\PdfSharpCore.csproj" />
     <!-- THE REAL SHIPPING FILE. Compiled in, not duplicated. -->
     <Compile Include="..\..\Services\PdfiumInterop.cs" />
+    <Compile Include="..\..\Services\RedactionOverlay.cs" />
+    <Compile Include="..\..\Services\BusyFocus.cs" />
     <Compile Include="..\..\Services\PdfiumInterop.Images.cs" />
     <Compile Include="..\..\Services\PdfImageObjects.cs" />
     <Compile Include="..\..\Services\PicturePlacement.cs" />
@@ -67,8 +69,13 @@
     <Compile Include="..\..\Services\PdfRedaction.cs" />
     <Compile Include="..\..\Services\PdfRedactionResidue.cs" />
     <Compile Include="..\..\Services\PdfRedactionHidden.cs" />
+    <Compile Include="..\..\Services\PdfRedactionPictures.cs" />
     <Compile Include="..\..\Services\PdfTextSearch.cs" />
+    <Compile Include="..\..\Services\RtlReadingOrder.cs" />
+    <Compile Include="..\..\Services\TextAngle.cs" />
     <Compile Include="..\..\Services\PdfBoxExtent.cs" />
+    <Compile Include="..\..\Services\SearchCoverage.cs" />
+    <Compile Include="..\..\Services\UnappliedMarks.cs" />
     <Compile Include="..\..\Services\TextRunService.cs" />
     <Compile Include="..\..\Services\TableExtractor.cs" />
     <Compile Include="..\..\Services\PdfTextEdit.cs" />
@@ -102,6 +109,7 @@
     <Compile Include="..\..\Services\PdfPageDuplicate.cs" />
     <Compile Include="..\..\Services\TextLetterSpacing.cs" />
     <Compile Include="..\..\Services\RtlTextLayout.cs" />
+    <Compile Include="..\..\Services\FieldTextLayout.cs" />
     <Compile Include="..\..\Services\FontFallback.cs" />
     <Compile Include="..\..\Services\FormFieldSiblings.cs" />
     <Compile Include="..\..\Services\SelectCursorPolicy.cs" />
@@ -114,7 +122,10 @@
     <Compile Include="..\..\Services\PrintTicketColor.cs" />
     <Compile Include="..\..\Services\LcmsNative.cs" />
     <Compile Include="..\..\Services\PrintSheetPlan.cs" />
+    <Compile Include="..\..\Services\LineAngleSnap.cs" />
+    <Compile Include="..\..\Services\SettingsShortcut.cs" />
     <Compile Include="..\..\Services\PrintRaster.cs" />
+    <Compile Include="..\..\Services\OpaquePixels.cs" />
     <Compile Include="..\..\Services\OcrTextFit.cs" />
     <Compile Include="..\..\Services\AtomicFileWriter.cs" />
     <Compile Include="..\..\Services\SignatureStoreFile.cs" />
@@ -122,6 +133,7 @@
     <Compile Include="..\..\Services\PdfEncryptionScan.cs" />
     <Compile Include="..\..\Services\ProtectedSave.cs" />
     <Compile Include="..\..\Services\FilePathPolicy.cs" />
+    <Compile Include="..\..\Services\OutputGuard.cs" />
     <Compile Include="..\..\Services\FileDialogPolicy.cs" />
     <Compile Include="..\..\Services\FileDialogFilters.cs" />
     <Compile Include="..\..\Services\ClosedTabStack.cs" />
@@ -134,6 +146,10 @@
     <Compile Include="..\..\Services\WindowPlacementMath.cs" />
     <Compile Include="..\..\Services\SplitLayout.cs" />
     <Compile Include="..\..\Services\WindowLaunch.cs" />
+    <Compile Include="..\..\Services\WindowHandover.cs" />
+    <Compile Include="..\..\Services\OpenRequest.cs" />
+    <Compile Include="..\..\Services\ForwardedOpenQueue.cs" />
+    <Compile Include="..\..\Services\SessionRoots.cs" />
     <Compile Include="..\..\Services\ReadOnlyGate.cs" />
     <Compile Include="..\..\Services\PaperSizeNames.cs" />
     <Compile Include="..\..\Services\PdfImages.cs" />
@@ -158,16 +174,24 @@
     <Compile Include="..\..\Services\PdfSaveNormalizer.cs" />
     <Compile Include="..\..\Services\PdfFormText.cs" />
     <Compile Include="..\..\Services\PdfFormMerge.cs" />
+    <Compile Include="..\..\Services\PdfPageAssembly.cs" />
+    <Compile Include="..\..\Services\PdfPageLabels.cs" />
+    <Compile Include="..\..\Services\PdfSourceRepair.cs" />
+    <Compile Include="..\..\Services\PdfRawObjects.cs" />
+    <Compile Include="..\..\Services\PdfRepairLoss.cs" />
+    <Compile Include="..\..\Services\CombineReport.cs" />
     <Compile Include="..\..\Services\PdfFieldChrome.cs" />
     <Compile Include="..\..\Services\FormOcrPolicy.cs" />
     <Compile Include="..\..\Services\WheelPageFlipGate.cs" />
     <Compile Include="..\..\Services\PdfFontStyle.cs" />
     <Compile Include="..\..\Services\InstallerExitCodes.cs" />
+    <Compile Include="..\..\Services\InstallLock.cs" />
     <Compile Include="..\..\Diagnostics\StatusRingBuffer.cs" />
     <Compile Include="..\..\Diagnostics\PrivilegedPathGuard.cs" />
     <Compile Include="..\..\Services\DllSearchPaths.cs" />
     <Compile Include="..\..\Services\SystemTool.cs" />
     <Compile Include="..\..\Services\TempFiles.cs" />
+    <Compile Include="..\..\Services\TempFileOwner.cs" />
     <Compile Include="..\..\Models\Annotations.cs" />
     <Compile Include="..\..\Services\AnnotationBaker.cs" />
     <Compile Include="..\..\Services\StampLibrary.cs" />

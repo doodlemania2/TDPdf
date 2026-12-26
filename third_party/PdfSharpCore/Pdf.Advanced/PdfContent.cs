@@ -126,7 +126,9 @@ namespace PdfSharpCore.Pdf.Advanced
             {
                 byte[] value = Stream.Value;
                 int length = value.Length;
-                if (length != 0 && ((value[0] != (byte)'q' || value[1] != (byte)'\n')))
+                // TDPdf patch: a leading "q" used to count as proof. PDFium writes "q ... Q" and then any
+                // transform the page left standing, so whatever was drawn next came out scaled and flipped.
+                if (length != 0 && !RestoresItsOwnState(value))
                 {
                     byte[] newValue = new byte[length + 2 + 3];
                     newValue[0] = (byte)'q';
@@ -140,6 +142,47 @@ namespace PdfSharpCore.Pdf.Advanced
                 }
             }
         }
+
+        /// <summary>
+        /// TDPdf patch: true only when the first q is closed by the very last operator, so that nothing the
+        /// content does outlives it. Inline image data cannot be read as operators, so it answers false.
+        /// </summary>
+        internal static bool RestoresItsOwnState(byte[] s)
+        {
+            int depth = 0, i = 0;
+            bool opened = false;
+            while (i < s.Length)
+            {
+                byte c = s[i];
+                if (c <= 32) { i++; continue; }
+                if (opened && depth == 0) return false;             // something follows the closing Q
+                if (c == '%') { while (i < s.Length && s[i] != 10 && s[i] != 13) i++; continue; }
+                if (c == '(')
+                {
+                    int nested = 0;
+                    for (; i < s.Length; i++)
+                    {
+                        if (s[i] == '\\') i++;
+                        else if (s[i] == '(') nested++;
+                        else if (s[i] == ')' && --nested == 0) { i++; break; }
+                    }
+                    if (!opened) return false;
+                    continue;
+                }
+                int start = i++;
+                if (!IsDelimiter(c) || c == '/')
+                    while (i < s.Length && s[i] > 32 && !IsDelimiter(s[i])) i++;
+                bool isQ = i - start == 1 && c == 'q', isRestore = i - start == 1 && c == 'Q';
+                if (!opened && !isQ) return false;
+                if (isQ) { depth++; opened = true; }
+                else if (isRestore) depth--;
+                else if (i - start == 2 && c == 'B' && s[start + 1] == 'I') return false;
+            }
+            return opened && depth == 0;
+        }
+
+        static bool IsDelimiter(byte c) => c is (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']'
+                                             or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%';
 
         internal override void WriteObject(PdfWriter writer)
         {

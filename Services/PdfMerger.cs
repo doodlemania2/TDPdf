@@ -7,7 +7,8 @@ namespace TDPdf.Services
 {
     /// <summary>
     /// Builds the merged document for File > Merge Files: the chosen pages of the chosen files, in
-    /// order, with form fields, named-destination links and bookmarks carried across.
+    /// order, with form fields, page labels, named-destination links and
+    /// bookmarks carried across.
     /// </summary>
     /// <remarks>
     /// Bookmarks: each file's outline is appended under ONE top-level bookmark named after the file,
@@ -50,6 +51,8 @@ namespace TDPdf.Services
             for (int r = 0; r < runs.Count; r++) lastRunOf[runs[r].SourceId] = r;
 
             var notes = new List<string>();
+            foreach (var s in sources)
+                if (s.IsRepaired && lastRunOf.ContainsKey(s.Id)) notes.Add($"{s.DisplayName} was damaged, so a repaired copy was used");
             int renamed = 0;
             using var outPdf = new PdfDocument();
             var open = new Dictionary<int, (PdfDocument Import, PdfDocument Read)>();
@@ -80,6 +83,8 @@ namespace TDPdf.Services
                     }
 
                     int offset = outPdf.PageCount;
+                    var labels = PdfPageLabels.Read(docs.Import);
+                    var taken = new List<PdfPageLabels.Label>();
                     foreach (int p in run.PageIndices)
                     {
                         if (p < 0 || p >= docs.Import.PageCount) continue;
@@ -88,7 +93,9 @@ namespace TDPdf.Services
                         finalIndex[new MergePage(source.Id, p)] = at;
                         if (!finalPagesOf.TryGetValue(source.Id, out var list)) finalPagesOf[source.Id] = list = new List<int>();
                         list.Add(at);
+                        if (labels is not null) taken.Add(labels[p]);
                     }
+                    PdfPageLabels.Append(outPdf, offset, labels is null ? null : taken);
 
                     // The widgets came across with their pages; register their fields (and the /DR
                     // fonts their appearances name) in the merged /AcroForm.
@@ -122,12 +129,14 @@ namespace TDPdf.Services
                     }
                 }
 
+                PdfFormMerge.DropWidgetsOffPages(outPdf);
                 ct.ThrowIfCancellationRequested();
                 progress?.Report("Saving...");
                 // Not Normalize(): its outline scrub drops any /Outlines whose root has no /First yet, and
                 // the writer only links the tree we just built when it saves.
                 PdfSaveNormalizer.ScrubDegeneratePageBoxes(outPdf);
                 PdfSaveNormalizer.ScrubDeadSignatures(outPdf);
+                PdfSaveNormalizer.ScrubNullContents(outPdf);
                 AtomicFileWriter.Write(outPdf.Save, destPath, ct);
                 return new Report(outPdf.PageCount, renamed, fileBookmarks, entries, notes);
             }
@@ -280,20 +289,21 @@ namespace TDPdf.Services
         /// no password (a file with only an owner password opens that way); a file that needs one comes
         /// back as <see cref="Outcome.NeedsPassword"/>, and the caller asks and tries again.
         /// </summary>
-        /// <param name="newWorkPath">Where to put the decrypted copy, only called for an encrypted file.</param>
+        /// <param name="newWorkPath">Where to put the decrypted copy of an encrypted file or the repaired copy of a damaged one. Not called for a sound file.</param>
         internal static Loaded Load(int id, string path, string displayName, string? password, Func<string> newWorkPath)
         {
             try
             {
                 if (!PdfEncryptionScan.FileHasEncryption(path))
                 {
-                    using var doc = PdfReader.Open(path, PdfDocumentOpenMode.Import);
-                    return new Loaded(Outcome.Ok, new MergeSource(id, displayName, path, doc.PageCount), null);
+                    using var doc = PdfSourceRepair.Open(path, PdfDocumentOpenMode.Import, newWorkPath, out string? repaired);
+                    return new Loaded(Outcome.Ok, new MergeSource(id, displayName, repaired ?? path, doc.PageCount,
+                        isTemporary: repaired is not null, isRepaired: repaired is not null), null);
                 }
 
                 PdfDocument opened;
                 try { opened = PdfReader.OpenAllowingUserPassword(path, password ?? string.Empty); }
-                catch (Exception ex) when (LooksLikePassword(ex))
+                catch (Exception ex) when (PdfSourceRepair.IsPassword(ex))
                 {
                     return new Loaded(Outcome.NeedsPassword, null, ex.Message);
                 }
@@ -311,10 +321,5 @@ namespace TDPdf.Services
                 return new Loaded(Outcome.Failed, null, ex.Message);
             }
         }
-
-        private static bool LooksLikePassword(Exception ex) =>
-            ex.Message.IndexOf("password", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            ex.Message.IndexOf("protected", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            ex.Message.IndexOf("encrypted", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 }

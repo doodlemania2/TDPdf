@@ -130,8 +130,14 @@ namespace TDPdf.Diagnostics
 
             buttons.Children.Add(MakeButton("Copy report", CopyReport, true));
             buttons.Children.Add(MakeButton("Open log folder", OpenLogFolder, true));
-            buttons.Children.Add(MakeButton("Continue", Continue, _report.Recoverable));
-            buttons.Children.Add(MakeButton("Quit", Quit, true));
+            // Enter and Esc never quit while the app can go on, because quitting drops unsaved work.
+            var goOn = MakeButton("Continue", Continue, _report.Recoverable);
+            var quit = MakeButton("Quit", Quit, true);
+            var safe = _report.Recoverable ? goOn : quit;
+            safe.IsDefault = true;
+            safe.IsCancel = true;
+            buttons.Children.Add(goOn);
+            buttons.Children.Add(quit);
 
             Grid.SetRow(buttons, 3);
             root.Children.Add(buttons);

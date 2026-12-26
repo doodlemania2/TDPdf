@@ -42,11 +42,19 @@ namespace TDPdf.Services
         /// cleaned of the text that was redacted without guessing at which title "mentions" it.
         /// Words are trimmed of edge punctuation; anything under three characters is dropped, since
         /// matching "a" or "of" in titles would wreck them for nothing.
+        ///
+        /// Hebrew and Arabic are often stored in the order they are painted, and the words of turned
+        /// text come out of the default extractor scrambled, while a bookmark title is written the way
+        /// it is read. A page with either is read a second time, in reading order; both spellings count.
         /// </remarks>
+        /// <param name="unread">Receives the marked pages whose text could not be read.</param>
         internal static IReadOnlyList<string> CollectRemovedTerms(
-            string srcPath, IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage)
+            string srcPath, IReadOnlyDictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>> rectsByPage,
+            ICollection<int>? unread = null)
         {
             var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Kept apart until the end: each has its own limit, so these can never crowd out a plain word.
+            var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var doc = PdfPigDoc.Open(srcPath);
             using var geometry = PdfReader.Open(srcPath, PdfDocumentOpenMode.Import);
 
@@ -54,30 +62,96 @@ namespace TDPdf.Services
             {
                 if (rects is null || rects.Count == 0) continue;
                 if (pageIndex < 0 || pageIndex >= doc.NumberOfPages || pageIndex >= geometry.PageCount) continue;
-                var framed = rects.Select(r => PdfPageGeometry.PdfToTextFrame(geometry.Pages[pageIndex], r)).ToList();
+                try
+                {
+                    var framed = rects.Select(r => PdfPageGeometry.PdfToTextFrame(geometry.Pages[pageIndex], r)).ToList();
 
-                var run = new List<string>();
-                void Flush()
-                {
-                    if (run.Count > 1) AddTerm(terms, string.Join(" ", run));
-                    run.Clear();
-                }
-                foreach (var word in doc.GetPage(pageIndex + 1).GetWords())
-                {
-                    bool inside = word.Letters.Any(letter =>
+                    bool Inside(double left, double bottom, double right, double top) =>
+                        framed.Any(r => PdfPageGeometry.ContainsCenter(r, left, bottom, right, top));
+                    var page = doc.GetPage(pageIndex + 1);
+                    AddTermsInReadingOrder(read, page, Inside);
+
+                    var run = new List<string>();
+                    void Flush()
                     {
-                        var b = letter.BoundingBox;
-                        return framed.Any(r => PdfPageGeometry.ContainsCenter(r, b.Left, b.Bottom, b.Right, b.Top));
-                    });
-                    if (!inside) { Flush(); continue; }
-                    string w = word.Text.Trim().Trim('.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}');
+                        if (run.Count > 1) AddTerm(terms, string.Join(" ", run));
+                        run.Clear();
+                    }
+                    foreach (var word in page.GetWords())
+                    {
+                        bool inside = word.Letters.Any(letter =>
+                        {
+                            var b = letter.BoundingBox;
+                            // As in the check afterwards: a font with no heights has its box on the baseline.
+                            return Inside(b.Left, b.Bottom, b.Right, b.Top)
+                                || SearchCoverage.BoxOf(letter) is { } s && Inside(s.Left, s.Bottom, s.Right, s.Top);
+                        });
+                        if (!inside) { Flush(); continue; }
+                        string w = TrimTerm(word.Text);
+                        AddTerm(terms, w);
+                        run.Add(w);
+                        if (terms.Count > 5000) break;   // a whole page redacted; the structure clearing covers it
+                    }
+                    Flush();
+                }
+                catch when (unread is not null) { unread.Add(pageIndex); }
+            }
+            terms.UnionWith(read);
+            return terms.ToList();
+        }
+
+        // The library's default writes one byte per character, which turns what is left of a Hebrew
+        // title into noise.
+        private static PdfString TextString(string s) =>
+            s.All(c => c < 128) ? new PdfString(s) : new PdfString(s, PdfStringEncoding.Unicode);
+
+        private static string TrimTerm(string word) =>
+            word.Trim().Trim('.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}');
+
+        /// <summary>
+        /// The marked words of a page with right-to-left or turned text on it, as they are read.
+        /// Nothing on any other page, where the plain extraction already says it.
+        /// </summary>
+        private static void AddTermsInReadingOrder(
+            HashSet<string> terms, UglyToad.PdfPig.Content.Page page, Func<double, double, double, double, bool> inside)
+        {
+            if (!page.Letters.Any(l => RtlReadingOrder.HasRightToLeft(l.Value) || TextAngle.Of(l) != 0)) return;
+            var words = PdfTextSearch.ExtractWords(page)
+                .Where(w => w.Letters.Any(l => !string.IsNullOrWhiteSpace(l.Value))).ToList();
+            var marked = words.Select(w => w.Letters.Any(l => inside(l.Left, l.Bottom, l.Right, l.Top))).ToList();
+            if (!marked.Contains(true)) return;
+
+            void Add(IEnumerable<(string Text, bool Marked)> read)
+            {
+                var run = new List<string>();
+                void Flush() { if (run.Count > 1) AddTerm(terms, string.Join(" ", run)); run.Clear(); }
+                foreach (var (text, isMarked) in read)
+                {
+                    if (terms.Count > 5000) return;
+                    if (!isMarked) { Flush(); continue; }
+                    string w = TrimTerm(text);
                     AddTerm(terms, w);
                     run.Add(w);
-                    if (terms.Count > 5000) break;   // a whole page redacted; the structure clearing covers it
                 }
                 Flush();
             }
-            return terms.ToList();
+
+            Add(words.Select((w, i) => (string.Concat(w.Letters.Select(l => l.Value)), marked[i])));
+            foreach (var reading in PdfTextSearch.RightToLeftReadings(words))
+            {
+                var read = new List<(string, bool)>();
+                var text = new System.Text.StringBuilder();
+                bool any = false;
+                foreach (var l in reading)
+                {
+                    if (l.Word >= 0) { text.Append(l.Value); any |= marked[l.Word]; continue; }
+                    if (text.Length > 0) read.Add((text.ToString(), any));
+                    text.Clear();
+                    any = false;
+                }
+                if (text.Length > 0) read.Add((text.ToString(), any));
+                Add(read);
+            }
         }
 
         private static void AddTerm(HashSet<string> terms, string t)
@@ -86,18 +160,61 @@ namespace TDPdf.Services
         }
 
         /// <summary>Case-insensitive match / replace of a set of removed strings, longest first.</summary>
+        /// <remarks>
+        /// Hebrew and Arabic are also compared in folded form (<see cref="RtlReadingOrder.Fold"/>),
+        /// since the page often spells with presentation forms or vowel points what a title does not.
+        /// Such a match has no exact place in the title, so the title goes whole.
+        ///
+        /// Matches that overlap are all taken out. The same words are listed in more than one spelling
+        /// and a plain replace would let one of them use up the start of another and leave its end.
+        /// </remarks>
         private sealed class TermMatcher
         {
             private readonly Regex? _re;
-            internal TermMatcher(IReadOnlyList<string>? terms)
+            private readonly List<string> _folded = new();
+            private readonly bool _any;
+            internal TermMatcher(IReadOnlyList<string>? terms, bool anyTextMatches = false)
             {
+                _any = anyTextMatches;
                 if (terms is null || terms.Count == 0) return;
                 var parts = terms.OrderByDescending(t => t.Length).Select(t => Regex.Escape(t).Replace("\\ ", "\\s+"));
-                _re = new Regex(string.Join("|", parts),
+                _re = new Regex("(?=(" + string.Join("|", parts) + "))",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+                _folded = terms.Where(RtlReadingOrder.HasRightToLeft).Select(RtlReadingOrder.FoldPhrase)
+                    .Where(f => f.Length >= 3).Distinct().ToList();
             }
-            internal bool IsMatch(string s) => _re is not null && _re.IsMatch(s);
-            internal string Replace(string s) => _re is null ? s : _re.Replace(s, "[redacted]");
+            internal bool IsMatch(string s) =>
+                _any && !string.IsNullOrWhiteSpace(s) || _re is not null && _re.IsMatch(s) || IsFoldedMatch(s);
+            internal string Replace(string s)
+            {
+                string replaced = _re is null ? s : ReplaceAll(_re, s);
+                return IsFoldedMatch(replaced) ? "[redacted]" : replaced;
+            }
+            // The expression looks ahead, so it reports the longest term at every position.
+            private static string ReplaceAll(Regex re, string s)
+            {
+                var sb = new System.Text.StringBuilder();
+                int start = -1, end = 0;   // the stretch being taken out, and how far the text is dealt with
+                foreach (System.Text.RegularExpressions.Match m in re.Matches(s))
+                {
+                    var g = m.Groups[1];
+                    if (start < 0 || g.Index >= end)
+                    {
+                        if (start >= 0) sb.Append("[redacted]");
+                        sb.Append(s, end, g.Index - end);
+                        start = g.Index;
+                    }
+                    end = Math.Max(end, g.Index + g.Length);
+                }
+                if (start >= 0) sb.Append("[redacted]");
+                return sb.Append(s, end, s.Length - end).ToString();
+            }
+            private bool IsFoldedMatch(string s)
+            {
+                if (_folded.Count == 0 || !RtlReadingOrder.HasRightToLeft(s)) return false;
+                string folded = RtlReadingOrder.FoldPhrase(s);
+                return _folded.Any(f => folded.Contains(f, StringComparison.Ordinal));
+            }
         }
 
         // ── Structure tree ─────────────────────────────────────────────────────────────
@@ -282,7 +399,7 @@ namespace TDPdf.Services
                         var s = StringOf(node.Elements[key]);
                         if (s is not null && matcher.IsMatch(s))
                         {
-                            node.Elements[key] = new PdfString(matcher.Replace(s));
+                            node.Elements[key] = TextString(matcher.Replace(s));
                             changed = true;
                         }
                     }
@@ -301,7 +418,7 @@ namespace TDPdf.Services
                     }
                     if (matcher.IsMatch(title))
                     {
-                        item.Elements["/Title"] = new PdfString(matcher.Replace(title));
+                        item.Elements["/Title"] = TextString(matcher.Replace(title));
                         report.BookmarkTitlesCleaned++;
                     }
                 }
@@ -340,7 +457,8 @@ namespace TDPdf.Services
             var found = new List<string>();
             using var doc = PdfReader.Open(path, PdfDocumentOpenMode.Import);
             var markedPages = MarkedPages(rectsByPage, doc.PageCount);
-            var matcher = new TermMatcher(removedTerms);
+            // Unknown words are not absent words: any text where a copy could sit then counts.
+            var matcher = new TermMatcher(removedTerms, anyTextMatches: removedTerms is null);
 
             if (doc.Internals.Catalog.Elements.ContainsKey("/PieceInfo"))
                 found.Add("private editor data (/PieceInfo) on the document");

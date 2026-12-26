@@ -72,7 +72,10 @@ namespace TDPdf
             // "Tx|name", "Ch|name" or "Btn|name": fields sharing one fully qualified name are one
             // logical field (upstream #466), so an edit reaches all of them. "" when the field
             // cannot pool by name (no name, push button, radio group).
-            string GroupId = "");
+            string GroupId = "",
+            // The radio group this button belongs to (FormFieldSiblings.RadioKey): the whole name, since
+            // two groups under different parents can share the last part of it.
+            string RadioKey = "");
 
         /// <summary>
         /// Scans the current page's /Annots for Widget subtypes and overlays interactive
@@ -396,7 +399,7 @@ namespace TDPdf
         /// <summary>The overlay for one radio button of a group.</summary>
         private UIElement BuildRadioOverlay(FormFieldInfo f, FormOverlayContext st)
         {
-            string groupSelected = _formRadioValues.TryGetValue(f.FieldName, out var rv) ? rv
+            string groupSelected = _formRadioValues.TryGetValue(f.RadioKey, out var rv) ? rv
                 : f.CurrentValue; // CurrentValue = parent /V = currently selected on-value
             bool isSelected = groupSelected == f.OnValue;
 
@@ -437,13 +440,13 @@ namespace TDPdf
                 ToolTip    = string.IsNullOrEmpty(f.FieldName) ? null : f.FieldName,
             };
 
-            if (!st.RadioGroups.TryGetValue(f.FieldName, out var groupList))
-                st.RadioGroups[f.FieldName] = groupList = new();
+            if (!st.RadioGroups.TryGetValue(f.RadioKey, out var groupList))
+                st.RadioGroups[f.RadioKey] = groupList = new();
             groupList.Add((dot, f.OnValue));
 
             if (!f.IsReadOnly)
             {
-                string capturedGroup = f.FieldName;
+                string capturedGroup = f.RadioKey;
                 string capturedOn    = f.OnValue;
                 radioBorder.MouseLeftButtonDown += (_, e) =>
                 {
@@ -711,7 +714,7 @@ namespace TDPdf
                     result.Add(new FormFieldInfo(objNum, ft, isCheckBox, isRadio, isMultiLine,
                         name, curVal, onValue, isReadOnly, cx, cy, cw, ch, options,
                         isComb, maxLen, isPushBtn, optionExports, isNumeric, fieldKey, widgetState,
-                        FormFieldSiblings.GroupIdOf(ann)));
+                        FormFieldSiblings.GroupIdOf(ann), FormFieldSiblings.RadioKey(ann, fieldKey)));
                 }
             }
             catch (Exception ex) { FaultSink.Report("Forms.GetPageFormFields", ex); }
@@ -840,19 +843,8 @@ namespace TDPdf
                             string ft2 = fieldDict.Elements["/FT"]?.ToString() ?? "";
                             if (ft2.Contains("Btn"))
                             {
-                                // Find /T on the parent field node.
-                                string fieldName2 = "";
-                                foreach (var n2 in PdfItems.Ancestors(fieldDict))
-                                {
-                                    if (n2.Elements["/T"] is PdfString ts2) fieldName2 = ts2.Value;
-                                    if (!string.IsNullOrEmpty(fieldName2)) break;
-                                }
-                                if (_formRadioValues.TryGetValue(fieldName2, out var radioSel))
-                                {
-                                    fieldDict.Elements["/V"] = new PdfName(radioSel);
-                                    string onVal2 = WidgetOnValue(ann);
-                                    ann.Elements["/AS"] = new PdfName(onVal2 == radioSel ? onVal2 : "/Off");
-                                }
+                                if (_formRadioValues.TryGetValue(FormFieldSiblings.RadioKey(ann, fieldKey), out var radioSel))
+                                    FormFieldSiblings.WriteRadioChoice(ann, radioSel, WidgetOnValue(ann));
                             }
                         }
                         }
@@ -911,7 +903,7 @@ namespace TDPdf
             if (_formWriteFailures.Count > names.Count) list += $"\n  ...and {_formWriteFailures.Count - names.Count} more";
             _formWriteFailures.Clear();
             TdpDialog.Show(this,
-                "TDPdf could not write the value of these form fields, so they may be empty or show the old value in other viewers. Everything else was saved normally:\n\n" + list,
+                "TDPdf could not write the value of these form fields, so they may be empty or show the old value in other viewers. Everything else was written normally:\n\n" + list,
                 "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
@@ -1230,8 +1222,7 @@ namespace TDPdf
                         var combFonts = new FieldFontCache(family, fontSize);
                         if (combFonts.Base is not { } combFont) return false;
 
-                        string oneLine = text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
-                        if (oneLine.Length > combLen) oneLine = oneLine[..combLen];
+                        string oneLine = FieldTextLayout.Comb(text, combLen);
                         // Each cell's family, by UTF-16 index (the cell walk below is per char).
                         var cellFamily = new string?[oneLine.Length];
                         int at = 0;
@@ -1244,8 +1235,10 @@ namespace TDPdf
                                 new XRect(i * cellW, 0, cellW, fieldH), XStringFormats.Center);
                         }
                     }
-                    else if (runs is not null)
+                    else if (runs is not null || isMultiLine && FieldTextLayout.IsReordered(text))
                     {
+                        // Hebrew over several lines comes this way too: each line has to be put in
+                        // visual order after it is broken, which XTextFormatter cannot do.
                         DrawFieldRuns(gfx, text, family, fontSize, fieldW, fieldH, isMultiLine, pad);
                     }
                     else if (isMultiLine)
@@ -1257,7 +1250,7 @@ namespace TDPdf
                     }
                     else
                     {
-                        gfx.DrawString(text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' '),
+                        gfx.DrawString(FieldTextLayout.SingleLine(text),
                             font, XBrushes.Black,
                             new XRect(pad, 0, Math.Max(1, fieldW - pad * 2), fieldH),
                             quadding == 1 ? XStringFormats.Center
@@ -1332,24 +1325,11 @@ namespace TDPdf
             if (!isMultiLine)
             {
                 // XGraphicsPdfRenderer's CenterLeft: half the box plus half of 3/4 of the ascent.
-                DrawLine(text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' '),
-                         fieldH / 2 + ascent * 3 / 8);
+                DrawLine(FieldTextLayout.SingleLine(text), fieldH / 2 + ascent * 3 / 8);
                 return;
             }
 
-            double innerW = Math.Max(1, fieldW - pad * 2);
-            var lines = new List<string>();
-            foreach (var para in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
-            {
-                string current = "";
-                foreach (var word in para.Split(' '))
-                {
-                    string candidate = current.Length == 0 ? word : current + " " + word;
-                    if (current.Length > 0 && Measure(candidate) > innerW) { lines.Add(current); current = word; }
-                    else current = candidate;
-                }
-                lines.Add(current);
-            }
+            var lines = FieldTextLayout.Lines(text, Math.Max(1, fieldW - pad * 2), Measure);
             // Lines past the bottom are clipped by the caller's IntersectClip.
             for (int i = 0; i < lines.Count; i++)
             {

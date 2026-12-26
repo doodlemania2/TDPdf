@@ -380,7 +380,7 @@ namespace TDPdf.Services
                     $"Cancel the signature request for “{title}”?\n\n" +
                     "This cannot be undone. Nobody will be able to sign it any more, including anyone part-way through, " +
                     $"and {inputs.Host} emails the recipients to tell them it was cancelled.",
-                    "Cancel request", "Keep it", "Electronic Signature", MessageBoxImage.Warning);
+                    "Cancel request", "Keep it", "Electronic Signature", MessageBoxImage.Warning, defaultToCancel: true);
                 if (answer != MessageBoxResult.Yes) return;
                 await ActAsync(async c =>
                 {
@@ -398,7 +398,7 @@ namespace TDPdf.Services
                     : $"Recipients it was sent to may get an email from {inputs.Host} saying it was deleted.";
                 var answer = TdpDialog.ShowYesNo(win,
                     $"Delete “{title}” from {inputs.Host}?\n\nThis cannot be undone. {who}",
-                    "Delete", "Keep it", "Electronic Signature", MessageBoxImage.Warning);
+                    "Delete", "Keep it", "Electronic Signature", MessageBoxImage.Warning, defaultToCancel: true);
                 if (answer != MessageBoxResult.Yes) return;
                 await ActAsync(async c =>
                 {

@@ -153,11 +153,14 @@ namespace TDPdf
                 assignedDocument = true;
                 _currentFile = result.WorkingPath;
                 // Same reason as the identity block below: a crop reload's DisplayPath is the
-                // "<name>.crop-<guid>.pdf" working file, which must not become the tab's name.
-                if (!internalReload) SetDisplayName(System.IO.Path.GetFileName(result.DisplayPath));
+                // "tdpdf_crop_<digits>.pdf" working file, which must not become the tab's name.
+                // A copy handed over by another window shows the name the document had there.
+                bool handed = !internalReload && (WindowHandover.IsHandedCopy(result.DisplayPath) || _handedNames.ContainsKey(result.DisplayPath));
+                if (!internalReload) _ctx.OpenedFrom = result.DisplayPath;
+                if (!internalReload) SetDisplayName(handed ? HandedName(result.DisplayPath) : System.IO.Path.GetFileName(result.DisplayPath));
                 // A genuinely different document in this tab starts from the depth default again — the
                 // sticky OUTLINES expansion belongs to the file that was open, not to the tab. An
-                // internal reload (crop's "<name>.crop-<guid>.pdf") is the SAME document, so it keeps
+                // internal reload (crop's "tdpdf_crop_<digits>.pdf") is the SAME document, so it keeps
                 // its state, as do SaveTempAndReload and the reopen-after-save, which never come here.
                 if (!internalReload) { _ctx.OutlineExpanded.Clear(); _ctx.OutlineExpandSeen = false; }
                 // Electronic Signature: a different document drops the whole send (its recipients were
@@ -174,7 +177,13 @@ namespace TDPdf
                 _renderDims.Clear();
                 InvalidateRenderCache();
                 _contentEditor.ClearCache();
-                CancelSearch(_ctx);   // its results describe the document that just went away
+                // A search, finished or running, describes the document that just went away. The empty name
+                // matches no file, so an open search bar says to search again.
+                if (_ctx.SearchCts is not null || _ctx.SearchGaps.File is not null)
+                    _ctx.SearchGaps = ("", new Dictionary<int, TDPdf.Services.SearchGap>());
+                _ctx.SearchHits = 0;
+                ShowSearchStatus();
+                CancelSearch(_ctx);
                 _ctx.SearchIndex = null;
                 _allSearchRects.Clear();
                 _searchResultPages.Clear();
@@ -198,7 +207,7 @@ namespace TDPdf
                 MarkDirty(false);
                 if (!internalReload)
                 {
-                    _ctx.IsUntitled = false;   // a real on-disk open; merged/imported callers set this true afterward
+                    _ctx.IsUntitled = WindowHandover.IsWorkingPath(result.DisplayPath);   // no home: Save asks where
                     _ctx.WasProtected = result.WasProtected;
                     _ctx.Protection = result.Protection;
                 }
@@ -222,25 +231,26 @@ namespace TDPdf
                     readOnlySuffix = " (repaired: the file's structure was damaged)";
                 if (result.RecoveredFromRaster)
                     readOnlySuffix = " (recovered: pages rasterized, text not selectable)";
-                SetStatus($"Opened {System.IO.Path.GetFileName(result.DisplayPath)}{readOnlySuffix}, {_doc.PageCount} page(s)");
+                SetStatus($"Opened {(handed ? _ctx.DisplayName : System.IO.Path.GetFileName(result.DisplayPath))}{readOnlySuffix}, {_doc.PageCount} page(s)");
                 UpdateTabChrome();
 
                 // OriginalPath is the user's document: the in-place save target and the session
                 // entry. A document has one unless WE rebuilt it (raster recovery writes a lossy
-                // reconstruction into %TEMP%) or the path simply is not on disk.
+                // reconstruction into %TEMP%), the path simply is not on disk, or the file is one TDPdf
+                // itself put in %TEMP% (New, merge-on-drop, books, zip extraction, or any of these
+                // handed over by another window).
                 //
-                // Living under %TEMP% is deliberately NOT disqualifying: a PDF opened from an email
+                // Living under %TEMP% is otherwise NOT disqualifying: a PDF opened from an email
                 // attachment extracts to a temp folder and is still a real document the user expects
-                // Ctrl+S to update. The working files TDPdf creates ITSELF (New, merge-on-drop,
-                // imported images, zip extraction) are classified where they are created — see
-                // FinalizeUnsavedTab and OpenSeparatelyAsync — not by where they happen to live.
+                // Ctrl+S to update.
                 //
                 // Assigned unconditionally so reopening into a context that already held a document
                 // can never leave the previous file's path behind. Skipped entirely for an internal
                 // reload, which keeps the tab pointed at the document the user actually opened.
                 if (!internalReload)
                 {
-                    bool hasRealHome = !result.RecoveredFromRaster && System.IO.File.Exists(result.DisplayPath);
+                    bool hasRealHome = WindowHandover.HasRealHome(result.RecoveredFromRaster,
+                        System.IO.File.Exists(result.DisplayPath), result.DisplayPath);
                     _ctx.OriginalPath = hasRealHome ? result.DisplayPath : null;
                     // For a password-protected file this is the encrypted original, not the
                     // decrypted working copy: the original is what a save in place overwrites.
@@ -248,6 +258,13 @@ namespace TDPdf
                     // The recent list keeps its own stricter gate — temp paths are correctly excluded
                     // from it even when they are a perfectly good save target.
                     if (hasRealHome && IsRecentEligiblePath(result.DisplayPath)) AddRecentFile(result.DisplayPath);
+                }
+                if (handed)
+                {
+                    // This tab now owns the copy (also when a repaired one is what is open), and it is the
+                    // only place the document exists, so closing it asks first.
+                    _ctx.TempFiles.Track(result.DisplayPath);
+                    MarkDirty(true);
                 }
             }
             catch
@@ -376,11 +393,6 @@ namespace TDPdf
 
             RenderPage(pageIndex);
             ApplyZoom();
-            if (_searchBar is not null && _searchBar.Visibility == Visibility.Visible
-                && _allSearchRects.Count > 0)
-            {
-                HighlightSearchResultsOnCurrentPage();
-            }
         }
 
         private async void RenderPage(int pageIndex)
@@ -481,6 +493,8 @@ namespace TDPdf
                     RenderAdditionalPages(pageIndex);
                     RenderPageLinks(pageIndex, linkBitmapW, linkBitmapH);
                     RenderFormFields(pageIndex, linkBitmapW, linkBitmapH);
+                    // The scroll that came with a page change was counted while the old page was still up.
+                    if (_viewMode == ViewMode.Grid) UpdateGridCurrentPageCounter();
                     // #399: the page bitmap is on screen and the panel is sized, which is the
                     // earliest moment the ScrollViewer's extent is real — so this is where a
                     // re-activated tab's own zoom and scroll offsets are put back.
@@ -935,9 +949,19 @@ namespace TDPdf
             }
 
             _isFileOperationBusy = isBusy;
+            if (isBusy) _busyFocus.Begin(Keyboard.FocusedElement);
             IsEnabled = !isBusy;
             SetBusy(isBusy, status);
+            if (!isBusy
+                && _busyFocus.End(Keyboard.FocusedElement, IsActive, this, CanTakeFocusBack) is { } target)
+                Keyboard.Focus(target);
         }
+
+        // The one place that disables the window, so also the one place that gives the keyboard back.
+        private readonly BusyFocus<IInputElement> _busyFocus = new();
+
+        private bool CanTakeFocusBack(IInputElement element) =>
+            element is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } ui && GetWindow(ui) == this;
 
 
         // ============================================================
@@ -1038,7 +1062,8 @@ namespace TDPdf
                     {
                         await OpenInTabAsync(file);
                         bool ok = failures.Count == before && _ctx.Doc is not null
-                                  && (TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, file) || IsBookPath(file));
+                                  && (TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, file)
+                                      || TDPdf.Services.FilePathPolicy.SamePath(_ctx.OpenedFrom, file) || IsBookPath(file));
                         if (ok) opened++;
                     }
                     catch (Exception ex)
@@ -1071,47 +1096,44 @@ namespace TDPdf
             {
                 var doc = _doc!;
                 _mergeFormRenames = 0;
+                _mergeRepairs = 0;
                 foreach (var file in mergeFiles)
-                    AppendPdfFileToDoc(doc, file);
+                {
+                    try { AppendPdfFileToDoc(doc, file, repair: true); }
+                    catch (PdfContentLostException ex)
+                    {
+                        throw new InvalidOperationException($"{System.IO.Path.GetFileName(file)}: {ex.Message}", ex);
+                    }
+                }
                 // Merge only ever APPENDS, so every existing page keeps its number and its geometry:
                 // the unsaved annotations are still exactly right and need no remapping. The default
                 // clear used to throw them all away for pages the merge never touched.
                 SaveTempAndReload(keepAnnotations: true);
                 SetStatus($"Merged {mergeFiles.Length} file(s), {_doc?.PageCount} total pages"
-                    + (_mergeFormRenames > 0 ? $"; {_mergeFormRenames} form field name(s) already in use were renamed" : ""));
+                    + (_mergeFormRenames > 0 ? $"; {_mergeFormRenames} form field name(s) already in use were renamed" : "")
+                    + (_mergeRepairs > 0 ? $"; {_mergeRepairs} damaged file(s) were read from a repaired copy" : ""));
             });
         }
 
         /// <summary>Form fields the merge in progress renamed because their name was already taken.</summary>
         private int _mergeFormRenames;
 
+        /// <summary>Damaged files the merge in progress read from a repaired copy.</summary>
+        private int _mergeRepairs;
+
         /// <summary>
-        /// Appends every page of <paramref name="file"/> to <paramref name="doc"/>, carrying its
-        /// named-destination links across. Shared by File ▸ Merge and the #172 Pages-sidebar file drop, so
-        /// there is exactly one PDF-append path and both get the link rewriting. Throws on an unreadable /
+        /// Appends every page of <paramref name="file"/> to <paramref name="doc"/>, carrying its form
+        /// fields and named-destination links across. Shared by File ▸ Merge and the #172 Pages-sidebar file drop, so
+        /// there is exactly one PDF-append path and both get the link rewriting. With
+        /// <paramref name="repair"/> a damaged source is read from a repaired copy, as opening it would;
+        /// the sidebar drop leaves it off because it asks first. Throws on an unreadable /
         /// encrypted source; callers decide whether that aborts the batch or just skips the file.
         /// </summary>
-        private void AppendPdfFileToDoc(PdfDocument doc, string file)
+        private void AppendPdfFileToDoc(PdfDocument doc, string file, bool repair = false)
         {
-            int pageOffset = doc.PageCount;
-
-            // Open twice: Import mode for AddPage, ReadOnly for catalog access.
-            using var srcRead = PdfReader.Open(file, PdfDocumentOpenMode.ReadOnly);
-            var namedDestMap = PdfNamedDestinations.BuildMap(srcRead);
-
-            using var src = PdfReader.Open(file, PdfDocumentOpenMode.Import);
-            for (int i = 0; i < src.PageCount; i++)
-                doc.AddPage(src.Pages[i]);
-
-            // The widgets came across with their pages; register their fields (and the /DR fonts
-            // their appearances name) in this document's /AcroForm too.
-            var form = PdfFormMerge.AdoptImportedWidgets(doc, pageOffset, src);
-            _mergeFormRenames += form.FieldsRenamed;
-
-            // Rewrite named-destination links in the newly added pages so they
-            // resolve correctly after the catalog is not imported.
-            if (namedDestMap.Count > 0)
-                PdfNamedDestinations.RewriteLinks(doc, pageOffset, namedDestMap);
+            var added = PdfPageAssembly.AppendFile(doc, file, repair ? () => NewTempPath("fixed") : null);
+            _mergeFormRenames += added.FieldsRenamed;
+            if (added.Repaired) _mergeRepairs++;
         }
 
         private async void Split_Click(object sender, RoutedEventArgs e)
@@ -1167,9 +1189,7 @@ namespace TDPdf
                         progress.Report(plan.Count == 1
                             ? $"Writing {plan[i].FileName}"
                             : $"Writing part {i + 1} of {plan.Count}");
-                        using var part = new PdfDocument();
-                        foreach (var idx in plan[i].Pages)
-                            part.AddPage(importDoc.Pages[idx]);
+                        using var part = PdfPageAssembly.Extract(importDoc, plan[i].Pages);
                         // Atomic, like every other save: a failure part-way must not leave a torn file.
                         TDPdf.Services.AtomicFileWriter.Write(part.Save, paths[i], ct);
                         written.Add(paths[i]);
@@ -1230,6 +1250,7 @@ namespace TDPdf
                 var map = TDPdf.Services.PageIndexRemap.ForDelete(doc.PageCount, indices);
                 foreach (var idx in indices.OrderByDescending(i => i))
                     doc.Pages.RemoveAt(idx);
+                TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
                 ApplyPageIndexMap(map);
                 // Land on the page that followed the deleted block, or the new last page when the
                 // block ran to the end (upstream a6035013), not back on page 1.
@@ -1266,6 +1287,7 @@ namespace TDPdf
                 // they are drawn — they just belong to a page one further along. Renumber them and
                 // keep them, rather than taking the default clear and losing unsaved work to a page
                 // added somewhere else in the document entirely.
+                TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
                 ApplyPageIndexMap(map);
                 SaveTempAndReload(keepAnnotations: true);
                 PageList.SelectedIndex = insertAfter + 1;
@@ -1885,7 +1907,7 @@ namespace TDPdf
                     "The original file on disk is unchanged until you continue. To keep the signed " +
                     "original, cancel and use Save As instead.",
                     "Save anyway", "Cancel",
-                    "Saving Removes the Signature", MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                    "Saving Removes the Signature", MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes;
             }
 
             string what = signed > 0
@@ -1902,7 +1924,7 @@ namespace TDPdf
                 "The original file on disk is unchanged until you continue. To keep the signature, " +
                 "cancel and work on a copy instead.",
                 "Save anyway", "Cancel",
-                "Saving Removes the Signature", MessageBoxImage.Warning);
+                "Saving Removes the Signature", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 
@@ -2128,7 +2150,7 @@ namespace TDPdf
             var res = TdpDialog.Show(this,
                 $"Save \"{System.IO.Path.GetFileName(_ctx.OriginalPath)}\" without its password protection?\n\n" +
                 "The file is rewritten in place and anyone will be able to open it. TDPdf cannot put the password back.",
-                "Remove Password", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+                "Remove Password", MessageBoxButton.OKCancel, MessageBoxImage.Warning, defaultToCancel: true);
             if (res != MessageBoxResult.OK) return;
 
             await SaveInPlaceAsync(removingPassword: true);
@@ -2168,7 +2190,7 @@ namespace TDPdf
                 if (!File.Exists(corrected)) return true;
                 if (TdpDialog.Show(owner,
                         $"{System.IO.Path.GetFileName(corrected)} already exists.\nDo you want to replace it?",
-                        "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                        "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes)
                     return true;
             }
         }
@@ -2347,16 +2369,16 @@ namespace TDPdf
                 // never start from an already-stripped document).
                 var tempPristine = NewTempPath("pristine");
                 await _pdfDocumentService.SaveAsync(() => doc.Save(tempPristine), CancellationToken.None);
+                string? sourcePath = null;
                 try
                 {
                     PdfSaveNormalizer.Normalize(doc);   // strip dangling /Outlines, zero-size /CropBox, dead signatures
                     var pageSizes = GetPageSizes(doc);
-                    string sourcePath;
                     bool hasAnnotations = _annotations.Values.Any(list => list.Count > 0) || HasPendingFormValues;
                     if (hasAnnotations)
                     {
                         var tempClean = NewTempPath("clean");
-                        var tempBurned = NewTempPath("burned");
+                        var tempBurned = sourcePath = NewTempPath("burned");
                         await _pdfDocumentService.SaveAsync(() => doc.Save(tempClean), CancellationToken.None);
                         DrawAnnotationsOnDocument();
                         ExceptionDispatchInfo? saveError = null;
@@ -2371,13 +2393,11 @@ namespace TDPdf
 
                         doc = await RestoreDocumentAsync(doc, tempClean, CancellationToken.None);
                         saveError?.Throw();
-                        sourcePath = tempBurned;
                     }
                     else
                     {
-                        var temp = NewTempPath("src");
+                        var temp = sourcePath = NewTempPath("src");
                         await _pdfDocumentService.SaveAsync(() => doc.Save(temp), CancellationToken.None);
-                        sourcePath = temp;
                     }
 
                     await _pdfDocumentService.SaveFlattenedAsync(sourcePath, targetFile, pageSizes, ct,
@@ -2385,6 +2405,7 @@ namespace TDPdf
                 }
                 finally
                 {
+                    DropTempCopy(sourcePath);
                     await RestoreDocumentAsync(_doc!, tempPristine, CancellationToken.None);
                 }
             }
@@ -2479,10 +2500,23 @@ namespace TDPdf
         private async Task<PdfDocument> RestoreDocumentAsync(PdfDocument currentDoc, string cleanPath, CancellationToken cancellationToken)
         {
             var restoredDoc = await _pdfDocumentService.OpenPdfSharpAsync(cleanPath, PdfDocumentOpenMode.Modify, cancellationToken);
+            string? superseded = _currentFile;
             currentDoc.Close();
             _doc = restoredDoc;
             _currentFile = cleanPath;
+            ShowSearchStatus();
+            // Every save with marks or typed form values comes through here, so without this each one left
+            // the copy before it in %TEMP% until the tab closed, with text that was redacted since.
+            RetireWorkingCopy(superseded);
+            // Pages of the continuous strip that were being drawn from the old copy are drawn from this one.
+            if (IsContinuousFamily) MaintainContinuousWindow();
             return restoredDoc;
+        }
+
+        /// <summary>Deletes a one-off copy this tab made for a save or an export, once it has been read.</summary>
+        private void DropTempCopy(string? path)
+        {
+            if (!string.Equals(path, _currentFile, StringComparison.OrdinalIgnoreCase)) _ctx.TempFiles.Retire(path);
         }
 
         // #106: Runs a save operation and, if it fails with a recoverable PdfSharpCore parse/serialize
@@ -2520,12 +2554,13 @@ namespace TDPdf
                 var fixedPath = NewTempPath("fixed");
                 bool ok = await System.Threading.Tasks.Task.Run(
                     () => TDPdf.Services.PdfiumInterop.TryPdfiumRepair(current!, fixedPath));
-                if (!ok) return false;
+                if (!ok) { DropTempCopy(fixedPath); return false; }
                 var repaired = await _pdfDocumentService.OpenPdfSharpAsync(
                     fixedPath, PdfDocumentOpenMode.Modify, CancellationToken.None);
                 _doc?.Close();
                 _doc = repaired;
                 _currentFile = fixedPath;
+                RetireWorkingCopy(current);
                 return true;
             }
             catch { return false; }
@@ -2608,7 +2643,7 @@ namespace TDPdf
                                 "TDPdf couldn't make a print copy of the open document, so this would print " +
                                 "the last saved version. Unsaved changes (such as rotated, deleted or " +
                                 "reordered pages) will not be in the printout.\n\nPrint the last saved version anyway?",
-                                "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                                "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true) != MessageBoxResult.Yes)
                         {
                             SetStatus("Print canceled");
                             return;
@@ -2686,6 +2721,7 @@ namespace TDPdf
 
             // Retires the pre-print working copy too, which used to stay in %TEMP% until the tab closed.
             AdoptWorkingFile(reopenedPath, reopened);
+            if (reopenedPath != path) DropTempCopy(path);   // PDFium had to repair it, and the repaired copy is in use
         }
 
         // ============================================================
@@ -2780,14 +2816,66 @@ namespace TDPdf
         /// Opens a file handed to us from outside the window: the command line, an Explorer "Open with",
         /// or a second launch forwarded over the single-instance pipe. A PDF opens as it always has; a
         /// picture (jpg, png, bmp, gif, tif) goes through the same images-to-PDF import as a drop, into a
-        /// new unsaved tab.
+        /// new unsaved tab. With a <paramref name="page"/> the document then shows that page, and one that
+        /// is already open here is shown in its tab instead of being opened a second time.
         /// </summary>
-        private async Task OpenRequestedPathAsync(string path)
+        private async Task OpenRequestedPathAsync(string path, int? page = null)
         {
+            if (page is int wanted && await FindOpenTabAsync(path) is { } open)
+            {
+                ShowTabAtPage(open, wanted);
+                return;
+            }
+            var before = _ctx.Doc;
             if (IsImagePath(path))
                 await OpenImagesAsImportedTabAsync(new[] { path }, System.IO.Path.GetFileName(path));
             else
                 await OpenInTabAsync(path);
+            // A failed or cancelled open leaves the tab that was there, which must not move.
+            if (page is not int number || _ctx.Doc is null || ReferenceEquals(_ctx.Doc, before)) return;
+            var opened = _ctx;
+            // After the open's own view setup, as in ApplyTabViewStateAsync.
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            if (ReferenceEquals(_ctx, opened)) ShowTabAtPage(opened, number);
+        }
+
+        /// <summary>
+        /// The tab that has <paramref name="path"/> open, or null when there is none or another program has
+        /// rewritten the file since: a new page number belongs to the new file, which then opens in its own tab.
+        /// </summary>
+        private async Task<DocumentContext?> FindOpenTabAsync(string path)
+        {
+            if (_isFileOperationBusy) return null;
+            var tab = _tabs.FirstOrDefault(t => t.Doc is not null && FilePathPolicy.SamePath(t.OriginalPath, path));
+            if (tab is null) return null;
+            if (tab.OriginalFingerprint is { } recorded && FilePathPolicy.SamePath(recorded.Path, path))
+            {
+                var baseline = await recorded.Fingerprint;
+                if (await Task.Run(() => FileFingerprint.Compare(baseline, path)) == FileChangeState.Changed) return null;
+            }
+            return !_isFileOperationBusy && _tabs.Contains(tab) && tab.Doc is not null ? tab : null;
+        }
+
+        /// <summary>Brings a tab to the front on the given page (from 1).</summary>
+        private void ShowTabAtPage(DocumentContext tab, int page)
+        {
+            if (tab.Doc is null) return;
+            int count = tab.Doc.PageCount;
+            var (index, beyond) = OpenRequest.PageIndex(page, count);
+            if (!ReferenceEquals(_ctx, tab))
+            {
+                // Activated on the wanted page, without the scroll position it was left at.
+                tab.SelectedPageIndex = index;
+                ActivateContext(tab);
+                _resumeScroll = null;
+                RebuildTabStrip();
+            }
+            else if (index != PageList.SelectedIndex)
+            {
+                RecordNavJump();
+                PageList.SelectedIndex = index;
+            }
+            if (beyond) SetStatus($"There is no page {page}: this document has {count} page{(count == 1 ? "" : "s")}");
         }
 
         private async Task OpenDroppedAsync(string path)
@@ -2845,11 +2933,11 @@ namespace TDPdf
         {
             SetStatus($"Merging {found.Count} dropped items…");
             string? tempPath;
-            var skipped = new List<string>();
+            var report = new CombineReport();
             try
             {
                 // Build off the UI thread so the window stays responsive while it works.
-                tempPath = await Task.Run(() => BuildCombinedPdf(found, skipped));
+                tempPath = await Task.Run(() => BuildCombinedPdf(found, report));
             }
             catch (Exception ex)
             {
@@ -2863,21 +2951,16 @@ namespace TDPdf
             {
                 CleanupDirs(tempDirs);
                 SetStatus("Nothing could be read from the dropped files");
+                if (report.Text() is { } nothing)
+                    TdpDialog.Show(this, nothing, "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             await OpenInTabAsync(tempPath);
-            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count - skipped.Count} item(s) into one PDF");
+            FinalizeUnsavedTab(tempPath, "Combined.pdf", $"Merged {found.Count - report.Skipped} item(s) into one PDF");
             CleanupDirs(tempDirs);
-            if (skipped.Count > 0)
-            {
-                const int shown = 10;
-                string names = string.Join("\n", skipped.Take(shown).Select(System.IO.Path.GetFileName));
-                if (skipped.Count > shown) names += $"\nand {skipped.Count - shown} more";
-                TdpDialog.Show(this, "These files could not be read, so the combined PDF does not include them. "
-                    + $"A file may be damaged or protected with a password.\n\n{names}",
-                    "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
+            if (report.Text() is { } told)
+                TdpDialog.Show(this, told, "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         // Opens the given image(s) as a single unsaved imported-PDF tab (same UNSAVED flow as New:
@@ -2962,7 +3045,7 @@ namespace TDPdf
         // Builds one PDF from a mix of PDFs (pages imported in order) and images (one page each).
         // Unreadable / encrypted entries are skipped rather than aborting the whole merge, and named in
         // skipped so the caller can say so. Returns a temp PDF path, or null if nothing could be read.
-        private static string? BuildCombinedPdf(List<string> files, List<string> skipped)
+        private static string? BuildCombinedPdf(List<string> files, CombineReport report)
         {
             using var outPdf = new PdfDocument();
             foreach (var f in files)
@@ -2971,14 +3054,15 @@ namespace TDPdf
                 {
                     try
                     {
-                        using var src = PdfReader.Open(f, PdfDocumentOpenMode.Import);
-                        for (int i = 0; i < src.PageCount; i++) outPdf.AddPage(src.Pages[i]);
+                        if (PdfPageAssembly.AppendFile(outPdf, f, () => TDPdf.Services.TempFilePolicy.NewPath("fixed")).Repaired) report.Repaired(f);
                     }
-                    catch { skipped.Add(f); }
+                    catch (Exception ex) { report.Skip(f, ex); }
                 }
                 else
                 {
-                    try { AddImagePagesFromFile(outPdf, f); } catch { skipped.Add(f); }
+                    int first = outPdf.PageCount;
+                    try { AddImagePagesFromFile(outPdf, f); } catch (Exception ex) { report.Skip(f, ex); }
+                    PdfPageLabels.Append(outPdf, first, null);
                 }
             }
 
@@ -3125,9 +3209,11 @@ namespace TDPdf
             RefreshRecentFilesUi();
         }
 
+        /// <summary>Forgets the recent files and the folders they and other picked files were in.</summary>
         private void ClearRecentFiles()
         {
             TDPdf.Properties.Settings.Default.RecentFiles = "";
+            TDPdf.Properties.Settings.Default.RecentFolders = "";   // offered in every open and save dialog
             TDPdf.Properties.Settings.Default.Save();
             RefreshRecentFilesUi();
         }

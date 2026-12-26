@@ -51,7 +51,8 @@ namespace TDPdf
         // an empty value, so the commands just probe them with options.ContainsKey.
         //   --quiet         (--batch-resave)
         //   --transparent   (--to-image, png only)
-        //   --overwrite, --no-pictures, --keep-headers, --no-fonts   (--export-epub)
+        //   --overwrite     (--split, --export-epub)
+        //   --no-pictures, --keep-headers, --no-fonts   (--export-epub)
 
         // Temp files a CLI run creates (decrypt copies, flatten sources); deleted in TryRunCli's finally.
         private static readonly List<string> _cliTemps = new();
@@ -101,7 +102,7 @@ namespace TDPdf
                         exitCode = CliExtractPages(positionals, con);
                         break;
                     case "--split":
-                        exitCode = CliSplit(positionals, con);
+                        exitCode = CliSplit(positionals, options, con);
                         break;
                     case "--decrypt":
                         exitCode = CliDecrypt(positionals, options, con);
@@ -152,13 +153,16 @@ namespace TDPdf
             "TDPdf " + CliVersionString() + " - command line usage",
             "",
             "  TDPdf.exe <file.pdf>                                        open in the app",
+            "  TDPdf.exe <file.pdf> --page <n>                             open in the app on page n",
+            "                                                              (<file.pdf>#page=<n> works too)",
             "  TDPdf.exe --version | -v                                    print version",
             "  TDPdf.exe --help | -h | /?                                  this text",
             "",
             "  --merge <out.pdf> <in1> <in2> ...        merge PDFs (and images) into one PDF",
             "  --extract-pages <in.pdf> <pages> <out.pdf>",
             "                                           pull pages into a new PDF (pages like 1-3,5,9-12)",
-            "  --split <in.pdf> <outDir>                write one PDF per page",
+            "  --split <in.pdf> <outDir> [--overwrite]  write one PDF per page (existing files are kept",
+            "                                           unless --overwrite is given)",
             "  --decrypt <in.pdf> <out.pdf> [--password <p>]",
             "                                           remove encryption (lossless when possible)",
             "  --to-image <in.pdf> <outDir> [--dpi <n>] [--format png|jpg] [--pages <range>] [--transparent]",
@@ -181,6 +185,9 @@ namespace TDPdf
             "  --batch-resave <in> <out> [--log <f.csv>] [--quiet]",
             "                                           resave a file or tree through the standard",
             "                                           open/save pipeline (validation harness)",
+            "",
+            "No command writes over a file it reads: when the output is also an input, nothing is written",
+            "and the exit code is 2.",
             "",
             "Exit codes: 0 success, 1 operation failed, 2 bad usage.",
             "  --pdfua: 0 every file passed the machine checks, 3 a file failed or was only partly",
@@ -219,10 +226,9 @@ namespace TDPdf
         // ============================================================
         // --merge <out.pdf> <in1> <in2> ...
         // ============================================================
-        // Mirrors the GUI merge (Merge_Click): per source PDF, harvest named
-        // destinations from a ReadOnly open, copy pages from an Import open, then
-        // rewrite named-destination links against the page offset. Image inputs go
-        // through the same importer the GUI drop pipeline uses (AddImagePagesFromFile).
+        // The same append as the GUI merge (PdfPageAssembly.AppendFile: pages, form fields,
+        // named-destination links). Image inputs go through the same importer the GUI drop
+        // pipeline uses (AddImagePagesFromFile).
         private static int CliMerge(List<string> pos, TextWriter con)
         {
             if (pos.Count < 3)
@@ -236,28 +242,25 @@ namespace TDPdf
             foreach (var f in inputs)
             {
                 if (!File.Exists(f)) { con.WriteLine($"Input not found: {f}"); return 2; }
-                if (string.Equals(f, outPath, StringComparison.OrdinalIgnoreCase))
-                { con.WriteLine("Output file cannot also be an input."); return 2; }
             }
+            if (OutputGuard.Refuse(con, inputs, [outPath])) return 2;
 
             using var outPdf = new PdfDocument();
             foreach (var f in inputs)
             {
                 if (IsPdfPath(f))
                 {
-                    int pageOffset = outPdf.PageCount;
-                    Dictionary<string, int> namedDestMap;
-                    using (var srcRead = PdfReader.Open(f, PdfDocumentOpenMode.ReadOnly))
-                        namedDestMap = PdfNamedDestinations.BuildMap(srcRead);
-                    using var src = PdfReader.Open(f, PdfDocumentOpenMode.Import);
-                    for (int i = 0; i < src.PageCount; i++)
-                        outPdf.AddPage(src.Pages[i]);
-                    if (namedDestMap.Count > 0)
-                        PdfNamedDestinations.RewriteLinks(outPdf, pageOffset, namedDestMap);
+                    try
+                    {
+                        if (PdfPageAssembly.AppendFile(outPdf, f, () => CliTempFile("clifix")).Repaired) CliSayRepaired(f, con);
+                    }
+                    catch (PdfContentLostException ex) { con.WriteLine($"Error: {f}: {ex.Message}"); return 1; }
                 }
                 else
                 {
+                    int first = outPdf.PageCount;
                     AddImagePagesFromFile(outPdf, f);
+                    PdfPageLabels.Append(outPdf, first, null);
                 }
             }
 
@@ -280,13 +283,12 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), spec = pos[1], outPath = Path.GetFullPath(pos[2]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
 
-            using var importDoc = PdfReader.Open(inPath, PdfDocumentOpenMode.Import);
+            using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             if (!PageRangeSpec.TryParseForCli(spec, importDoc.PageCount, out var indices, out string err)) { con.WriteLine(err); return 2; }
 
-            using var newDoc = new PdfDocument();
-            foreach (var idx in indices)
-                newDoc.AddPage(importDoc.Pages[idx]);
+            using var newDoc = PdfPageAssembly.Extract(importDoc, indices);
             PdfSaveNormalizer.Normalize(newDoc);
             CliEnsureParentDir(outPath);
             newDoc.Save(outPath);
@@ -295,28 +297,29 @@ namespace TDPdf
         }
 
         // ============================================================
-        // --split <in.pdf> <outDir>
+        // --split <in.pdf> <outDir> [--overwrite]
         // ============================================================
-        private static int CliSplit(List<string> pos, TextWriter con)
+        private static int CliSplit(List<string> pos, Dictionary<string, string> options, TextWriter con)
         {
             if (pos.Count != 2)
             {
-                con.WriteLine("Usage: TDPdf.exe --split <in.pdf> <outputFolder>");
+                con.WriteLine("Usage: TDPdf.exe --split <in.pdf> <outputFolder> [--overwrite]");
                 return 2;
             }
             string inPath = Path.GetFullPath(pos[0]), outDir = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
             Directory.CreateDirectory(outDir);
 
-            using var importDoc = PdfReader.Open(inPath, PdfDocumentOpenMode.Import);
+            using var importDoc = CliOpen(inPath, PdfDocumentOpenMode.Import, con, out _);
             string baseName = Path.GetFileNameWithoutExtension(inPath);
-            int digits = Math.Max(3, importDoc.PageCount.ToString().Length);
+            var targets = PageImageExporter.PlannedFilePaths(outDir, baseName, null, importDoc.PageCount, "pdf");
+            if (OutputGuard.Refuse(con, [inPath], targets)) return 2;
+            if (!options.ContainsKey("--overwrite") && OutputGuard.RefuseExisting(con, targets)) return 1;
             for (int i = 0; i < importDoc.PageCount; i++)
             {
-                using var single = new PdfDocument();
-                single.AddPage(importDoc.Pages[i]);
+                using var single = PdfPageAssembly.Extract(importDoc, [i]);
                 PdfSaveNormalizer.Normalize(single);
-                single.Save(Path.Combine(outDir, $"{baseName}-page-{(i + 1).ToString().PadLeft(digits, '0')}.pdf"));
+                single.Save(targets[i]);
             }
             con.WriteLine($"Split {importDoc.PageCount} pages into {outDir}");
             return 0;
@@ -338,6 +341,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             CliEnsureParentDir(outPath);
 
             options.TryGetValue("--password", out string? password);
@@ -418,6 +422,8 @@ namespace TDPdf
             }
 
             string baseName = Path.GetFileNameWithoutExtension(inPath);
+            var targets = PageImageExporter.PlannedFilePaths(outDir, baseName, selected, PageImageExporter.GetPageCount(renderPath), fmt);
+            if (OutputGuard.Refuse(con, [inPath], targets)) return 2;
             int written = PageImageExporter.Export(renderPath, outDir, baseName, selected, dpi, fmt,
                                                    transparent, report: null, CancellationToken.None);
             con.WriteLine($"Rendered {written} pages at {dpi:0} dpi ({fmt}{(transparent ? ", transparent" : "")}) into {outDir}");
@@ -440,6 +446,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             if (File.Exists(outPath) && !options.ContainsKey("--overwrite"))
             { con.WriteLine($"{outPath} already exists. Use --overwrite to replace it."); return 1; }
 
@@ -495,6 +502,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             double dpi = CliParseDpi(options, PageImageExporter.DefaultDpi);
             // --transparent belongs to --to-image only: a flattened PDF is a print-ready
             // substitute for the original, so its page images are always opaque.
@@ -510,7 +518,7 @@ namespace TDPdf
             {
                 // Not already a temp: normalize into one so the raster source matches a GUI save.
                 string norm = CliTempFile("cliflat");
-                using (var doc = PdfReader.Open(inPath, PdfDocumentOpenMode.Modify))
+                using (var doc = CliOpen(inPath, PdfDocumentOpenMode.Modify, con, out _))
                 {
                     PdfSaveNormalizer.Normalize(doc);
                     for (int i = 0; i < doc.PageCount; i++)
@@ -640,9 +648,9 @@ namespace TDPdf
                               ?? pr.GetImage();
                     }
                     if (raw is null || raw.Length == 0 || w <= 0 || h <= 0) continue;
-                    var bs = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, raw, w * 4);
-                    bs.Freeze();
-                    bitmaps.Add((bs, w, h));
+                    // No alpha channel in a print job: see OpaquePixels.
+                    OpaquePixels.FlattenOnWhite(raw);
+                    if (PageRaster.ToOpaqueBitmap(raw, w, h, 96) is { } bs) bitmaps.Add((bs, w, h));
                 }
             }
 
@@ -681,6 +689,15 @@ namespace TDPdf
                 fixedDoc.Pages.Add(pc);
             }
 
+            // Two-sided comes from the printer's own defaults here; each copy starts on a fresh sheet.
+            if (PrintSheetPlan.NeedsBlankBack(fixedDoc.Pages.Count, copies,
+                    ticket.Duplexing is Duplexing.TwoSidedLongEdge or Duplexing.TwoSidedShortEdge))
+            {
+                var blank = new PageContent();
+                ((IAddChild)blank).AddChild(new FixedPage { Width = aw, Height = ah });
+                fixedDoc.Pages.Add(blank);
+            }
+
             pd.PrintDocument(fixedDoc.DocumentPaginator, "TDPdf");
             con.WriteLine($"Sent {selected.Count} pages x{copies} to \"{queue.FullName}\".");
             return 0;
@@ -702,6 +719,7 @@ namespace TDPdf
             }
             string inPath = Path.GetFullPath(pos[0]), outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             options.TryGetValue("--lang", out var langRaw);
             string lang = string.IsNullOrWhiteSpace(langRaw) ? "eng" : langRaw!.Trim().ToLowerInvariant();
 
@@ -709,6 +727,8 @@ namespace TDPdf
 
             options.TryGetValue("--password", out var password);
             string srcForOcr = CliPrepareRenderSource(inPath, password);
+            if (srcForOcr == inPath)
+                CliOpen(inPath, PdfDocumentOpenMode.Modify, con, out srcForOcr).Dispose();   // the text layer goes into this file
 
             CliEnsureParentDir(outPath);
             var (pages, words) = BuildSearchablePdf(srcForOcr, outPath,
@@ -784,6 +804,19 @@ namespace TDPdf
             throw new InvalidOperationException(
                 "File is encrypted and could not be unlocked - pass --password if it needs one.");
         }
+
+        // Opens a source the way the app does: a damaged file is read from a repaired copy, and the
+        // console says so. A protected one still fails with the reader's message.
+        private static PdfDocument CliOpen(string path, PdfDocumentOpenMode mode, TextWriter con, out string usedPath)
+        {
+            var doc = PdfSourceRepair.Open(path, mode, () => CliTempFile("clifix"), out string? repaired);
+            if (repaired is not null) CliSayRepaired(path, con);
+            usedPath = repaired ?? path;
+            return doc;
+        }
+
+        private static void CliSayRepaired(string path, TextWriter con) =>
+            con.WriteLine($"{path} is damaged. A repaired copy was used; the file itself was not changed.");
 
         // Import-rebuild fallback (mirrors the GUI's TryImportRepairToPath): copy pages
         // into a fresh document and save. Drops bookmarks/forms but recovers many files

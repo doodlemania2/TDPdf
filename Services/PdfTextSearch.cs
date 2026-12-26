@@ -75,9 +75,20 @@ namespace TDPdf.Services
         internal static List<SearchWord> ExtractWords(Page page) =>
             page.GetWords(NearestNeighbourWordExtractor.Instance).Select(ToSearchWord).ToList();
 
+        /// <summary>A page's words, and what a search of them cannot vouch for.</summary>
+        internal static (List<SearchWord> Words, SearchGap Gap) ExtractPage(Page page)
+        {
+            var words = ExtractWords(page);
+            int printing = words.Sum(w => w.Letters.Count(l => !string.IsNullOrWhiteSpace(l.Value)));
+            bool draws = page.Operations.Any(o => o.Operator is "f" or "F" or "f*" or "B" or "B*" or "b" or "b*"
+                                                   or "S" or "s" or "sh" or "Do" or "BI" or "EI");
+            return (words, SearchCoverage.GapOf(page.Letters, printing, draws));
+        }
+
         /// <summary>One character run (usually one glyph; a ligature glyph carries several characters) and its box in the text frame.</summary>
+        /// <remarks><paramref name="Angle"/> is the direction it is read in (<see cref="TextAngle"/>); only a line with right-to-left letters needs it.</remarks>
         internal readonly record struct SearchLetter(
-            string Value, double Left, double Bottom, double Right, double Top, bool Horizontal);
+            string Value, double Left, double Bottom, double Right, double Top, bool Horizontal, int Angle = 0);
 
         /// <summary>A word as the matcher sees it: its letters, in order, each with its own box.</summary>
         internal sealed record SearchWord(IReadOnlyList<SearchLetter> Letters);
@@ -89,21 +100,30 @@ namespace TDPdf.Services
                 && string.Concat(letters.Select(l => l.Value)) == word.Text;
 
             var result = new List<SearchLetter>(perLetter ? letters.Count : word.Text.Length);
+            // A letter with no place at all keeps its empty box; SearchCoverage reports its page.
+            static (double, double, double, double) Place(Letter l) =>
+                SearchCoverage.BoxOf(l) ?? PdfBoxExtent.Of(l.BoundingBox);
             if (!perLetter)
             {
                 // No usable letter breakdown: every character maps to the whole word, which is
                 // the most the page can say about where it is.
                 var (l, b, r, t) = PdfBoxExtent.Of(word.BoundingBox);
+                foreach (var letter in letters)
+                {
+                    var (ll, lb, lr, lt) = Place(letter);
+                    l = Math.Min(l, ll); b = Math.Min(b, lb); r = Math.Max(r, lr); t = Math.Max(t, lt);
+                }
                 bool h = Horizontal(word.Letters);
-                foreach (char c in word.Text) result.Add(new SearchLetter(c.ToString(), l, b, r, t, h));
+                int angle = letters.Count > 0 ? TextAngle.Of(letters[0]) : 0;
+                foreach (char c in word.Text) result.Add(new SearchLetter(c.ToString(), l, b, r, t, h, angle));
                 return new SearchWord(result);
             }
 
             foreach (var letter in letters)
             {
-                var (l, b, r, t) = PdfBoxExtent.Of(letter.BoundingBox);
+                var (l, b, r, t) = Place(letter);
                 result.Add(new SearchLetter(letter.Value, l, b, r, t,
-                    IsHorizontal(letter.StartBaseLine, letter.EndBaseLine)));
+                    IsHorizontal(letter.StartBaseLine, letter.EndBaseLine), TextAngle.Of(letter)));
             }
             return new SearchWord(result);
         }
@@ -118,6 +138,9 @@ namespace TDPdf.Services
         /// (words joined by a space, hyphen kept) is always searched too, so a literal hyphen is
         /// never lost: "well-known" matches "well-known", and "well-" at a line end followed by
         /// "known" matches "well-known" via the hyphen-kept join.
+        ///
+        /// A page with Hebrew or Arabic on it is searched again with its lines put into reading order
+        /// (<see cref="RightToLeftReadings"/>), whatever order the file stores them in.
         /// </remarks>
         internal static List<Match> FindMatches(IReadOnlyList<SearchWord> input, string query)
         {
@@ -146,8 +169,205 @@ namespace TDPdf.Services
                     if (!accepted.Any(a => h.Start <= a.End && a.Start <= h.End)) { accepted.Add(h); hits.Add(h); }
             }
 
+            // Only ever adds. What was found in stored order stays, even where the letters run the wrong
+            // way on the page: a program that knows nothing of right-to-left text writes a word as
+            // typed from the left, and that file cannot be told from one that holds another word
+            // painted the right way round. An extra mark can be seen and undone, a missing one cannot.
+            AddRightToLeftHits(words, query, hits);
+
             foreach (var h in hits.OrderBy(h => h.Start)) result.Add(h.Match);
             return result;
+        }
+
+        // ── Right-to-left lines ─────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// One character run of a page read in reading order: the letter it is (word and position
+        /// in that word), the line it sits on and its place there from the left. Word is -1 for the
+        /// space between two words.
+        /// </summary>
+        internal readonly record struct ReadLetter(int Word, int Letter, string Value, int Line, int Rank);
+
+        /// <summary>
+        /// The page in reading order, in every way its right-to-left lines can be read. Empty when
+        /// there is no right-to-left letter on it.
+        /// </summary>
+        /// <remarks>
+        /// What the page does not say is which direction a line's paragraph runs in, whether two
+        /// numbers side by side are one, and whether a wide gap is a column or a justified space. Each
+        /// is a separate reading, because this decides what "Redact matches" marks and which
+        /// bookmark titles are cleaned: finding a word twice costs nothing, missing it does.
+        /// </remarks>
+        internal static IEnumerable<List<ReadLetter>> RightToLeftReadings(IReadOnlyList<SearchWord> words)
+        {
+            if (!words.Any(w => w.Letters.Any(l => RtlReadingOrder.HasRightToLeft(l.Value)))) yield break;
+
+            var lines = GroupLines(words);
+            var pieces = lines.SelectMany(SplitAtWideGaps).OrderBy(l => l.First).ToList();
+            var layouts = pieces.Count > lines.Count ? new[] { lines, pieces } : new[] { lines };
+            bool numbers = words.Any(w => w.Letters.Any(l => l.Value.Any(char.IsDigit)));
+
+            foreach (var layout in layouts)
+                foreach (bool rtl in new[] { true, false })
+                    foreach (bool attach in numbers ? new[] { false, true } : new[] { false })
+                    {
+                        var read = new List<ReadLetter>();
+                        for (int i = 0; i < layout.Count; i++)
+                        {
+                            var line = layout[i];
+                            if (read.Count > 0) read.Add(new ReadLetter(-1, 0, " ", i, -1));
+                            foreach (var s in RtlReadingOrder.Order(line.Glyphs, rtl && line.RightToLeft, attach))
+                                read.Add(s.Index < 0
+                                    ? new ReadLetter(-1, 0, " ", i, -1)
+                                    : new ReadLetter(line.Glyphs[s.Index].Word, line.LetterOf[s.Index], s.Value, i, line.RankOf[s.Index]));
+                        }
+                        yield return read;
+                    }
+        }
+
+        private sealed class Line
+        {
+            internal required int Angle;
+            internal double Bottom, Top;
+            internal bool RightToLeft;
+            /// <summary>The first word on it, which places it among the page's other lines.</summary>
+            internal int First => Words.Min(w => w.Word);
+            internal readonly List<(int Word, double Left, double Right, int Letters)> Words = new();
+            internal readonly List<RtlReadingOrder.Glyph> Glyphs = new();
+            internal readonly List<int> LetterOf = new();
+            internal int[] RankOf = Array.Empty<int>();
+
+            /// <summary>Fills in the glyphs of <see cref="Words"/>, turned so that the line reads across.</summary>
+            internal Line Fill(IReadOnlyList<SearchWord> words)
+            {
+                foreach (var (w, _, _, _) in Words)
+                    for (int i = 0; i < words[w].Letters.Count; i++)
+                    {
+                        var l = words[w].Letters[i];
+                        var box = TextAngle.BoxToFrame(Angle, l.Left, l.Bottom, l.Right, l.Top);
+                        Glyphs.Add(new RtlReadingOrder.Glyph(l.Value, box.Left, box.Right, w));
+                        LetterOf.Add(i);
+                        RightToLeft |= RtlReadingOrder.HasRightToLeft(l.Value);
+                    }
+                RankOf = new int[Glyphs.Count];
+                int rank = 0;
+                foreach (int g in Enumerable.Range(0, Glyphs.Count).OrderBy(g => Glyphs[g].Start + Glyphs[g].End))
+                    RankOf[g] = string.IsNullOrWhiteSpace(Glyphs[g].Value) ? -1 : rank++;
+                return this;
+            }
+
+            internal IReadOnlyList<SearchWord> Source = Array.Empty<SearchWord>();
+        }
+
+        /// <summary>Words that share a band across the page (by half the thinner one) are one line, as the selection groups them.</summary>
+        private static List<Line> GroupLines(IReadOnlyList<SearchWord> words)
+        {
+            var lines = new List<Line>();
+            for (int w = 0; w < words.Count; w++)
+            {
+                var letters = words[w].Letters;
+                var ink = letters.Where(HasInk).ToList();
+                if (ink.Count == 0) ink = letters.ToList();
+                if (ink.Count == 0) continue;
+                int angle = ink[0].Angle;
+                var boxes = ink.Select(l => TextAngle.BoxToFrame(angle, l.Left, l.Bottom, l.Right, l.Top)).ToList();
+                double left = boxes.Min(b => b.Left), right = boxes.Max(b => b.Right);
+                double bottom = boxes.Min(b => b.Bottom), top = boxes.Max(b => b.Top);
+
+                var line = lines.FirstOrDefault(l =>
+                {
+                    double thinner = Math.Min(l.Top - l.Bottom, top - bottom);
+                    return l.Angle == angle && thinner > 0
+                        && Math.Min(l.Top, top) - Math.Max(l.Bottom, bottom) >= thinner * 0.5;
+                });
+                if (line is null) lines.Add(line = new Line { Angle = angle, Bottom = bottom, Top = top, Source = words });
+                line.Bottom = Math.Min(line.Bottom, bottom);
+                line.Top = Math.Max(line.Top, top);
+                line.Words.Add((w, left, right, ink.Count));
+            }
+            foreach (var l in lines) l.Fill(words);
+            return lines;
+        }
+
+        /// <summary>A line cut where a gap is as wide as a column gutter: about three characters, and at least 10 points.</summary>
+        private static IEnumerable<Line> SplitAtWideGaps(Line line)
+        {
+            var sorted = line.Words.OrderBy(w => w.Left).ToList();
+            double gap = Math.Max(10, sorted.Sum(w => w.Right - w.Left) / Math.Max(1, sorted.Sum(w => w.Letters)) * 3);
+            var parts = new List<Line>();
+            double reach = double.MinValue;
+            foreach (var w in sorted)
+            {
+                if (parts.Count == 0 || w.Left - reach > gap)
+                    parts.Add(new Line { Angle = line.Angle, Bottom = line.Bottom, Top = line.Top, Source = line.Source });
+                parts[^1].Words.Add(w);
+                reach = Math.Max(reach, w.Right);
+            }
+            return parts.Count == 1 ? new[] { line } : parts.Select(p => p.Fill(line.Source));
+        }
+
+        private static void AddRightToLeftHits(List<SearchWord> words, string query, List<Hit> hits)
+        {
+            string needle = RtlReadingOrder.FoldPhrase(query);
+            if (needle.Trim().Length == 0) return;
+
+            // Where each letter stands in the page's raw characters, as Scan counts them.
+            int[][]? at = null;
+            var covered = new HashSet<int>();
+
+            foreach (var read in RightToLeftReadings(words))
+            {
+                if (at is null)
+                {
+                    int counter = 0;
+                    at = new int[words.Count][];
+                    for (int w = 0; w < words.Count; w++)
+                    {
+                        at[w] = new int[words[w].Letters.Count];
+                        for (int i = 0; i < at[w].Length; i++) { at[w][i] = counter; counter += words[w].Letters[i].Value.Length; }
+                    }
+                    foreach (var h in hits) for (int i = h.Start; i <= h.End; i++) covered.Add(i);
+                }
+
+                var text = new System.Text.StringBuilder();
+                var source = new List<int>();
+                for (int i = 0; i < read.Count; i++)
+                    foreach (char c in read[i].Word < 0 ? " " : RtlReadingOrder.Fold(read[i].Value)) { text.Append(c); source.Add(i); }
+
+                string hay = text.ToString();
+                for (int pos = 0; pos <= hay.Length - needle.Length;)
+                {
+                    int found = hay.IndexOf(needle, pos, StringComparison.Ordinal);
+                    if (found < 0) break;
+                    pos = found + needle.Length;
+
+                    var letters = source.GetRange(found, needle.Length).Distinct().Select(i => read[i]).Where(l => l.Word >= 0).ToList();
+                    if (letters.Count == 0) continue;
+                    var places = letters.Select(l => at[l.Word][l.Letter]).ToList();
+                    if (places.All(covered.Contains)) continue;   // another reading found it here
+
+                    // Letters next to each other in the text need not be on the page (a number inside
+                    // a Hebrew phrase), so each stretch that is gets a box of its own: one box around
+                    // them all would mark what lies between.
+                    var boxes = new List<PdfiumInterop.PdfRect>();
+                    foreach (var line in letters.GroupBy(l => l.Line))
+                    {
+                        var stretch = new List<Glyph?>();
+                        int last = -2;
+                        foreach (var l in line.OrderBy(l => l.Rank))
+                        {
+                            if (l.Rank != last + 1 && stretch.Count > 0) { boxes.AddRange(BoxesOf(stretch, 0, stretch.Count)); stretch.Clear(); }
+                            var s = words[l.Word].Letters[l.Letter];
+                            stretch.Add(new Glyph(l.Word, s.Left, s.Bottom, s.Right, s.Top, s.Horizontal, HasInk(s)));
+                            last = l.Rank;
+                        }
+                        boxes.AddRange(BoxesOf(stretch, 0, stretch.Count));
+                    }
+                    if (boxes.Count == 0) continue;
+                    covered.UnionWith(places);
+                    hits.Add(new Hit(places.Min(), places.Max(), new Match(boxes)));
+                }
+            }
         }
 
         private readonly record struct Hit(int Start, int End, Match Match);
@@ -383,7 +603,8 @@ namespace TDPdf.Services
         internal sealed record SearchOutcome(
             Dictionary<int, List<(double left, double bottom, double right, double top)>> Rects,
             List<int> Pages,
-            int Hits);
+            int Hits,
+            Dictionary<int, SearchGap> Gaps);
 
         /// <summary>
         /// A document's extracted page text, kept between queries so typing "a", "ab", "abc" opens
@@ -407,7 +628,7 @@ namespace TDPdf.Services
             private readonly string _path;
             private readonly long _length;
             private readonly DateTime _stamp;
-            private readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<SearchWord>> _pages = new();
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (List<SearchWord> Words, SearchGap Gap)> _pages = new();
             private long _letters;
             private int _pageCount = -1;
 
@@ -428,6 +649,7 @@ namespace TDPdf.Services
             {
                 var rects = new Dictionary<int, List<(double, double, double, double)>>();
                 var pages = new List<int>();
+                var gaps = new Dictionary<int, SearchGap>();
                 int hits = 0;
                 UglyToad.PdfPig.PdfDocument? pig = null;
                 try
@@ -436,17 +658,23 @@ namespace TDPdf.Services
                     for (int pi = 0; count < 0 || pi < count; pi++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (!_pages.TryGetValue(pi, out var words))
+                        if (!_pages.TryGetValue(pi, out var read))
                         {
                             pig ??= UglyToad.PdfPig.PdfDocument.Open(_path);
                             if (count < 0) { count = pig.NumberOfPages; _pageCount = count; }
                             if (pi >= count) break;
-                            words = ExtractWords(pig.GetPage(pi + 1));
-                            long n = words.Sum(w => (long)w.Letters.Count);
+                            try { read = ExtractPage(pig.GetPage(pi + 1)); }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                // One bad page must not hide the others' matches, nor go unmentioned.
+                                read = ([], SearchGap.Unreadable);
+                            }
+                            long n = read.Words.Sum(w => (long)w.Letters.Count);
                             if (Interlocked.Add(ref _letters, n) > MaxCachedLetters) Interlocked.Add(ref _letters, -n);
-                            else _pages[pi] = words;
+                            else _pages[pi] = read;
                         }
-                        var matches = FindMatches(words, query);
+                        if (read.Gap != SearchGap.None) gaps[pi] = read.Gap;
+                        var matches = FindMatches(read.Words, query);
                         if (matches.Count > 0)
                         {
                             rects[pi] = Flatten(matches);
@@ -456,7 +684,7 @@ namespace TDPdf.Services
                     }
                 }
                 finally { pig?.Dispose(); }
-                return new SearchOutcome(rects, pages, hits);
+                return new SearchOutcome(rects, pages, hits, gaps);
             }
         }
     }

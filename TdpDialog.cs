@@ -471,13 +471,19 @@ namespace TDPdf
             return result;
         }
 
+        // defaultToCancel, on every variant below: Enter, the accent and the starting focus go to the
+        // button that changes nothing (Cancel / No). Pass it whenever "yes" deletes, discards, overwrites
+        // or gives something away, so a reflex Enter can never do it. Leave it out for harmless
+        // questions, where Enter should keep meaning "go on". Esc is always Cancel / No.
+        // tests/PdfCore/PromptDefaults.cs scans the callers for prompts that forgot it.
         public static MessageBoxResult Show(
             Window? owner,
             string message,
             string title = "TDPdf",
             MessageBoxButton buttons = MessageBoxButton.OK,
-            MessageBoxImage image = MessageBoxImage.None)
-            => ShowCore(owner, message, title, buttons, image, null, null, null).result;
+            MessageBoxImage image = MessageBoxImage.None,
+            bool defaultToCancel = false)
+            => ShowCore(owner, message, title, buttons, image, null, null, null, null, defaultToCancel).result;
 
         public static MessageBoxResult ShowYesNo(
             Window? owner,
@@ -485,7 +491,8 @@ namespace TDPdf
             string yesLabel,
             string noLabel,
             string title = "TDPdf",
-            MessageBoxImage image = MessageBoxImage.None)
+            MessageBoxImage image = MessageBoxImage.None,
+            bool defaultToCancel = false)
             => ShowCore(
                 owner,
                 message,
@@ -494,11 +501,12 @@ namespace TDPdf
                 image,
                 null,
                 yesLabel,
-                noLabel).result;
+                noLabel,
+                null,
+                defaultToCancel).result;
 
         // Three caller-labelled buttons (e.g. "Upgrade" / "Uninstall" / "Cancel"), mapped to
-        // Yes / No / Cancel. With defaultToCancel the Yes button loses its accent and its Enter
-        // binding to Cancel — for a choice that should take a deliberate click, never a reflex Enter.
+        // Yes / No / Cancel.
         // The window is widened for these: three free-text labels do not fit the 380px shell.
         public static MessageBoxResult ShowYesNoCancel(
             Window? owner,
@@ -529,8 +537,9 @@ namespace TDPdf
             string checkboxLabel,
             string title = "TDPdf",
             MessageBoxButton buttons = MessageBoxButton.OKCancel,
-            MessageBoxImage image = MessageBoxImage.None)
-            => ShowCore(owner, message, title, buttons, image, checkboxLabel, null, null);
+            MessageBoxImage image = MessageBoxImage.None,
+            bool defaultToCancel = false)
+            => ShowCore(owner, message, title, buttons, image, checkboxLabel, null, null, null, defaultToCancel);
 
         private static (MessageBoxResult result, bool ticked) ShowCore(
             Window? owner,
@@ -646,6 +655,18 @@ namespace TDPdf
             }
 
             Button? defaultBtn = null;
+            Button MakeAccept(string label, MessageBoxResult res) =>
+                MakeBtn(label, res, accent: !defaultToCancel, isDefault: !defaultToCancel);
+            Button MakeSafe(string label, MessageBoxResult res) =>
+                MakeBtn(label, res, accent: defaultToCancel, isDefault: defaultToCancel, isCancel: true);
+            void AddButtons(Button accept, Button safe, Button? between = null)
+            {
+                // The default button also takes the focus: a focused button answers Enter itself.
+                defaultBtn = defaultToCancel ? safe : accept;
+                btnPanel.Children.Add(accept);
+                if (between != null) btnPanel.Children.Add(between);
+                btnPanel.Children.Add(safe);
+            }
             switch (buttons)
             {
                 case MessageBoxButton.OK:
@@ -653,27 +674,16 @@ namespace TDPdf
                     btnPanel.Children.Add(defaultBtn);
                     break;
                 case MessageBoxButton.OKCancel:
-                    defaultBtn = MakeBtn("OK", MessageBoxResult.OK, accent: true, isDefault: true);
-                    btnPanel.Children.Add(defaultBtn);
-                    btnPanel.Children.Add(MakeBtn("Cancel", MessageBoxResult.Cancel, isCancel: true));
+                    AddButtons(MakeAccept("OK", MessageBoxResult.OK), MakeSafe("Cancel", MessageBoxResult.Cancel));
                     break;
                 case MessageBoxButton.YesNo:
-                    defaultBtn = MakeBtn(yesLabel ?? "Yes", MessageBoxResult.Yes, accent: true, isDefault: true);
-                    btnPanel.Children.Add(defaultBtn);
-                    btnPanel.Children.Add(MakeBtn(noLabel ?? "No", MessageBoxResult.No, isCancel: true));
+                    AddButtons(MakeAccept(yesLabel ?? "Yes", MessageBoxResult.Yes), MakeSafe(noLabel ?? "No", MessageBoxResult.No));
                     break;
                 case MessageBoxButton.YesNoCancel:
-                {
-                    var yesBtn = MakeBtn(yesLabel ?? "Yes", MessageBoxResult.Yes,
-                        accent: !defaultToCancel, isDefault: !defaultToCancel);
-                    var cancelBtn = MakeBtn(cancelLabel ?? "Cancel", MessageBoxResult.Cancel,
-                        isDefault: defaultToCancel, isCancel: true);
-                    defaultBtn = defaultToCancel ? cancelBtn : yesBtn;
-                    btnPanel.Children.Add(yesBtn);
-                    btnPanel.Children.Add(MakeBtn(noLabel ?? "No", MessageBoxResult.No));
-                    btnPanel.Children.Add(cancelBtn);
+                    AddButtons(MakeAccept(yesLabel ?? "Yes", MessageBoxResult.Yes),
+                            MakeSafe(cancelLabel ?? "Cancel", MessageBoxResult.Cancel),
+                            MakeBtn(noLabel ?? "No", MessageBoxResult.No));
                     break;
-                }
             }
 
             root.Children.Add(new Border

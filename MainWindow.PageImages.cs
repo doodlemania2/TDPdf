@@ -20,7 +20,7 @@
 //     left alone so any other use of it is intact), Extract Image (MainWindow.PictureExtract.cs).
 //
 // WHEN IT REFUSES. PDFium rewrites the page's content stream when it saves, and drops non-device colour,
-// gradients, inline images and soft masks (Services/PdfContentInspector.cs). A page that has any of them,
+// gradients, inline images, soft masks and some fonts (Services/PdfContentInspector.cs). A page that has any of them,
 // or a picture inside a form object, is not edited in place: the status line says why and a dialog offers
 // the older cover-and-redraw edit (EditImageAtPosition) instead. Copy and Save Picture As still work.
 //
@@ -526,7 +526,7 @@ namespace TDPdf
                 $"This picture can't be changed in place because {reason}.\n\n" +
                 "TDPdf can instead cover it and draw a copy on top. The original picture stays in the file underneath. " +
                 "Use that method?",
-                "Cover and redraw", "Cancel", "Edit picture", MessageBoxImage.Question);
+                "Cover and redraw", "Cancel", "Edit picture", MessageBoxImage.Question, defaultToCancel: true);
             if (answer != MessageBoxResult.Yes) return;
 
             int page = pic.PageIndex;

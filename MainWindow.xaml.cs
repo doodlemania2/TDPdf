@@ -714,9 +714,14 @@ namespace TDPdf
                 // pull in whatever multi-tab session was last saved from some unrelated window.
                 // WindowLaunch reads the switches in any order and finds the document among them.
                 bool isTearOffLaunch = _launch.SeparateWindow;
+                bool offerSession = false;
                 try
                 {
                     RefreshRecentFilesUi();
+                    // Up to 3.0.1.0 "Don't remember recently opened files" left the folders behind.
+                    if (TDPdf.Properties.Settings.Default.DontRememberRecentFiles
+                        && !string.IsNullOrEmpty(TDPdf.Properties.Settings.Default.RecentFolders))
+                        ClearRecentFiles();
 
                     // Nothing is open yet, so start on the collapsed rail (instant — no glide before the
                     // first paint). A file from the command line or the restored session expands it below,
@@ -725,16 +730,21 @@ namespace TDPdf
 
                     // Only the first TDPdf window owns (and restores) the saved session; see SaveSession.
                     bool ownsSession = RegisterSessionWindow() && !isTearOffLaunch;
-                    if (ownsSession) ClaimSavedSession();
-                    if (_launch.Path is { } launchPath && System.IO.File.Exists(launchPath))
+                    if (ownsSession)
                     {
-                        await OpenRequestedPathAsync(launchPath);   // an explicitly-requested file wins over the saved session
-                        // The saved session is not offered and is left alone, so it is still there the
-                        // next time TDPdf starts without a file (HandleSessionOnClose skips it).
-                        _sessionPending = ownsSession && _sessionContributed.Count > 0;
+                        ClaimSavedSession();
+                        // From this moment until it is answered: closing the window while the launch file
+                        // is still loading, or asks for its password, must not replace the saved session.
+                        _sessionPending = _sessionContributed.Count > 0;
                     }
-                    else if (ownsSession)
-                        await OfferSessionRestoreAsync();   // otherwise bring last session's tabs back, or offer to
+                    if (TDPdf.Services.OpenRequest.Resolve(_launch, System.IO.File.Exists) is { } request)
+                    {
+                        // An explicitly-requested file wins over the saved session, which is not offered and
+                        // is left alone (_sessionPending), so it is there the next time TDPdf starts without one.
+                        await OpenRequestedPathAsync(request.Path, request.Page);
+                    }
+                    else
+                        offerSession = ownsSession;   // otherwise bring last session's tabs back, or offer to (below)
 
                     if (App.IsPortable())
                     {
@@ -748,6 +758,9 @@ namespace TDPdf
                     // forwarded later wait for this too, and a failed startup must not hold them.
                     FlushPendingExternalOpen();
                 }
+                // After the flush: looking for the session's files can wait a long time on a drive that does
+                // not answer, and a forwarded file must not wait with it. The restore itself holds the queue.
+                if (offerSession) await OfferSessionRestoreAsync();
 
                 // #132: last, and off the UI thread. Ask whether a newer TDPdf has been released
                 // and, on a managed device, ask Intune to come and get it rather than waiting up to
@@ -1618,6 +1631,10 @@ namespace TDPdf
             // silently overwriting the temp copy.
             public bool IsUntitled;
 
+            // The path this document was opened from, whatever became of it: a repaired or decrypted copy
+            // works from another file, and a working file has no OriginalPath.
+            public string? OpenedFrom;
+
             // Which OUTLINES nodes this document has expanded, keyed by index path ("2/0/1", the ghost
             // add-row excluded). Per-tab and not per-app: it dies with the tab, so it can neither leak
             // between documents nor grow past this document's own bookmark count. Paths rather than
@@ -1634,6 +1651,7 @@ namespace TDPdf
             // same reason as the polygon vertices below: these are coordinates on THIS document's
             // pages, and a mark leaking across a tab switch would redact the wrong file.
             public readonly Dictionary<int, List<Rect>> RedactionMarks = new();
+            public int RedactionMarkCount => RedactionMarks.Values.Sum(list => list.Count);
 
             // Send for Signature's recipients and placed fields (MainWindow.ESignature*.cs). Per-tab
             // for the same reason as the marks above: the fields are positions on THIS document's
@@ -1676,6 +1694,10 @@ namespace TDPdf
 
             public readonly Dictionary<int, List<(double left, double bottom, double right, double top)>> AllSearchRects = new();
             public readonly List<int> SearchResultPages = new();
+            public int SearchHits;
+            // Pages the last search could not vouch for, with the file it searched: stale for any other.
+            public (string? File, IReadOnlyDictionary<int, TDPdf.Services.SearchGap> Pages) SearchGaps =
+                (null, new Dictionary<int, TDPdf.Services.SearchGap>());
             public int SearchPageCursor = -1;
 
             // Background search (upstream 1.9.1). Per tab: the query running for THIS document,
@@ -2048,13 +2070,13 @@ namespace TDPdf
         private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
         private void HelpGitHub_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf");
 
         private void HelpReportIssue_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf/issues/new");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf/issues/new");
 
         private void HelpChangelog_Click(object sender, RoutedEventArgs e) =>
-            OpenExternalUrl("https://github.com/doodlemania2/TDPdf/blob/main/CHANGELOG.md");
+            OpenExternalUrl("https://github.com/The-Doodle-Project/TDPdf/blob/main/CHANGELOG.md");
 
         // Points at the rendered copy on tdpdf.com, not the repository blob: the Microsoft Store
         // requires a privacy policy at a working URL and the developer agreement wants a link to
@@ -2099,7 +2121,7 @@ namespace TDPdf
                 "Built with PDFium, PdfSharpCore, PdfPig, Tesseract, ImageSharp\n" +
                 "and OpenTelemetry. See Help > Third-Party Licenses for the\n" +
                 "full notices.\n\n" +
-                "https://github.com/doodlemania2/TDPdf";
+                "https://github.com/The-Doodle-Project/TDPdf";
             TdpDialog.Show(this, message, "About TDPdf", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
@@ -2171,15 +2193,13 @@ namespace TDPdf
         {
             CommitActiveTextBox();
             CaptureViewState();
-            int dirtyCount = _tabs.Count(t => t.Doc is not null && t.IsDirty);
-            if (dirtyCount > 0)
+            var open = _tabs.Append(_ctx).Distinct().Where(t => t.Doc is not null).ToList();   // the active tab is not always in _tabs yet
+            var marked = open.Where(t => t.RedactionMarkCount > 0).ToList();
+            if (UnappliedMarks.ClosingWindow(open.Count(t => t.IsDirty), marked.Count, marked.Sum(t => t.RedactionMarkCount)) is { } closing)
             {
-                var msg = dirtyCount == 1
-                    ? "You have unsaved changes. Close TDPdf without saving?"
-                    : $"You have unsaved changes in {dirtyCount} open files. Close TDPdf without saving?";
-                var res = TdpDialog.ShowYesNo(this, msg,
-                    "Close Without Saving", "Cancel",
-                    "TDPdf", MessageBoxImage.Warning);
+                var res = TdpDialog.ShowYesNo(this, closing.Text,
+                    closing.Accept, "Cancel",
+                    "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes)
                 {
                     e.Cancel = true;
@@ -2212,6 +2232,14 @@ namespace TDPdf
         private static readonly string SessionWindowName = "Local\\TDPdf.Session.Window." + Environment.UserName;
         private static Mutex? s_sessionWindowHandle;
         private List<string> _sessionContributed = new();
+        /// <summary>
+        /// Files of the last session this window took on and has not brought back: the restore has not
+        /// got to them, or their drive or share does not answer. Saved again on close, so they are offered
+        /// next time (until its drive has been away on SessionState.MaxMissedDays days). Emptied when the user says to forget the session.
+        /// </summary>
+        private List<string> _sessionOwed = new();
+        private bool _sessionRestoring;
+        private readonly TDPdf.Services.SessionRoots _sessionRoots = new(TDPdf.Services.SessionRoots.AskSystem);
 
         /// <summary>
         /// Registers this window as alive and returns true when no other TDPdf window is. The handle
@@ -2280,6 +2308,43 @@ namespace TDPdf
             catch { return TDPdf.Properties.Settings.Default.SessionViewStates ?? ""; }
         }
 
+        private static string ReadSavedMisses()
+        {
+            try { return new TDPdf.Properties.Settings().SessionMisses ?? ""; }
+            catch { return TDPdf.Properties.Settings.Default.SessionMisses ?? ""; }
+        }
+
+        /// <summary>
+        /// Counts today against every drive or share that did not answer, and quietly takes the files of
+        /// one that has not answered on too many days in a row out of the saved session. Written at once,
+        /// because a window that closes with the restore bar unanswered saves nothing.
+        /// </summary>
+        /// <returns>The files that are still kept for next time.</returns>
+        private List<string> ExpireUnreachable(List<string> unreachable)
+        {
+            List<string> kept = unreachable;
+            WithSessionLock(() =>
+            {
+                string before = ReadSavedMisses();
+                (kept, var dropped, string misses) = TDPdf.Services.SessionState.CountMisses(
+                    before, unreachable, _sessionRoots.RootOf, DateOnly.FromDateTime(DateTime.Now));
+                if (dropped.Count == 0 && misses == before) return;
+                var s = TDPdf.Properties.Settings.Default;
+                if (dropped.Count > 0)
+                {
+                    var (saved, active) = ReadSavedSession();
+                    var left = TDPdf.Services.FilePathPolicy.MergeSession(saved, dropped, Array.Empty<string>());
+                    _sessionContributed = TDPdf.Services.FilePathPolicy.MergeSession(_sessionContributed, dropped, Array.Empty<string>());
+                    s.SessionFiles = string.Join("|", left);
+                    s.SessionActiveFile = left.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, active)) ? active : "";
+                    s.SessionViewStates = TDPdf.Services.SessionState.Merge(ReadSavedViewStates(), left, Array.Empty<TDPdf.Services.TabViewState>());
+                }
+                s.SessionMisses = misses;
+                s.Save();
+            });
+            return kept;
+        }
+
         /// <summary>
         /// First window only: takes responsibility for the session left by the last run, so that
         /// closing this window replaces it (as a lone window always did) rather than adding to it.
@@ -2323,17 +2388,19 @@ namespace TDPdf
             WithSessionLock(() =>
             {
                 var (saved, savedActive) = ReadSavedSession();
-                var merged = TDPdf.Services.FilePathPolicy.MergeSession(saved, _sessionContributed, openFiles);
-                string? mine = TDPdf.Services.FilePathPolicy.Normalize(_ctx.OriginalPath);
-                string active =
-                    mine is not null && openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, mine)) ? mine
-                    : merged.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, savedActive)) ? savedActive
-                    : "";
-                _sessionContributed = TDPdf.Services.FilePathPolicy.NormalizeDistinct(openFiles);
+                var (merged, own, active) = TDPdf.Services.SessionState.Combine(
+                    saved, savedActive, _sessionContributed, openFiles, _sessionOwed, _ctx.OriginalPath, _sessionRestoring);
+                _sessionContributed = own;
+                // A file still owed keeps the page and zoom it was saved with: its tab, if it has one yet,
+                // has not been put back on them.
                 var mineStates = _tabs.Select(SnapshotTabState).OfType<TDPdf.Services.TabViewState>()
-                                .Where(t => openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path)));
+                                .Where(t => openFiles.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path))
+                                            && !_sessionOwed.Any(f => TDPdf.Services.FilePathPolicy.SamePath(f, t.Path)));
                 string states = TDPdf.Services.SessionState.Merge(ReadSavedViewStates(), merged, mineStates);
+                string missesBefore = ReadSavedMisses();
+                string misses = TDPdf.Services.SessionState.KeepMisses(missesBefore, merged, openFiles, _sessionRoots.RootOf);
                 if (merged.SequenceEqual(saved, StringComparer.OrdinalIgnoreCase)
+                    && misses == missesBefore
                     && string.Equals(active, savedActive, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(states, ReadSavedViewStates(), StringComparison.Ordinal))
                     return;   // nothing changed: leave user.config alone
@@ -2341,6 +2408,7 @@ namespace TDPdf
                 s.SessionFiles = string.Join("|", merged);
                 s.SessionActiveFile = active;
                 s.SessionViewStates = states;
+                s.SessionMisses = misses;
                 s.Save();
             });
         }
@@ -2353,62 +2421,99 @@ namespace TDPdf
             s.SessionFiles = "";
             s.SessionActiveFile = "";
             s.SessionViewStates = "";
+            s.SessionMisses = "";
             s.Save();
         }
 
         /// <summary>
         /// Reopens the documents saved from the previous session as tabs, each back on its page and
         /// zoom, then re-selects the tab that was active last time. Files that no longer exist are
-        /// skipped and named in the status line; a password-protected file asks for its password
-        /// like any other open (nothing is ever stored for it). Only the first TDPdf window ever
-        /// calls this, so several windows' tabs all come back into that one window.
+        /// skipped and named in the status line; files whose drive or share does not answer are kept for
+        /// the next launch; a password-protected file asks for its password like any other open (nothing
+        /// is ever stored for it). Only the first TDPdf window ever calls this, so several windows' tabs
+        /// all come back into that one window.
         /// </summary>
-        private async Task RestoreSessionAsync()
+        /// <param name="found">What <see cref="TriageSessionAsync"/> said, when the caller has just asked.</param>
+        private async Task RestoreSessionAsync(
+            (List<string> Present, List<string> Gone, List<string> Unreachable)? found = null)
         {
-            _sessionPending = false;
             HideSessionRestoreBar();
-            // The list ClaimSavedSession just read under the lock, rather than Settings.Default's
-            // startup copy. Working copies under %TEMP% are never reopened on their own.
-            var (files, missing) = TDPdf.Services.SessionState.SplitExisting(
-                _sessionContributed, System.IO.File.Exists, System.IO.Path.GetTempPath());
-            if (files.Count == 0)
-            {
-                if (missing.Count > 0) ReportSessionSkipped(0, missing);
-                return;
-            }
+            // _sessionPending stays set while the files are looked up, so closing now changes nothing.
+            var (files, gone, unreachable) = found ?? await TriageSessionAsync();
+            if (!_sessionPending) return;   // answered meanwhile: "Don't remember open documents" was ticked
 
-            var states = TDPdf.Services.SessionState.Parse(ReadSavedViewStates());
-            string active = ReadSavedSession().Active;
-            // Each tab comes back in the view it was saved in (#246).
+            // From here every file is owed until its tab is back on its page. Closing the window half-way
+            // saves the tabs that are open AND the ones still to come (SaveSession), and a file that
+            // cannot be reached stays owed until this window closes.
+            _sessionOwed = files.Concat(unreachable).ToList();
+            _sessionPending = false;
+            _sessionRestoring = true;
             int restored = 0;
             var failed = new List<string>();
-            foreach (var f in files)
+            try
             {
-                await OpenInTabAsync(f);
-                if (_ctx.Doc is null || !TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, f))
+                // Starting an open cancels the one in progress, so a file another launch hands over waits for
+                // the restore, and the restore waits for the one being opened now.
+                await Forwarded.HoldAsync();
+                // A restore nobody clicked for must not cover a document that was handed over meanwhile.
+                var front = found is not null && _ctx.Doc is not null ? _ctx : null;
+                var states = TDPdf.Services.SessionState.Parse(ReadSavedViewStates());
+                string active = ReadSavedSession().Active;
+                // Each tab comes back in the view it was saved in (#246).
+                foreach (var f in files)
                 {
-                    failed.Add(f);   // not a PDF any more, damaged, or the password prompt was cancelled
-                    continue;
+                    // The connection can go half-way: then this file is still owed, and the rest of that
+                    // drive is not tried one long wait at a time.
+                    if (!await Task.Run(() => _sessionRoots.Answers(f))) { unreachable.Add(f); continue; }
+                    await OpenInTabAsync(f);
+                    if (_ctx.Doc is null || !TDPdf.Services.FilePathPolicy.SamePath(_ctx.OriginalPath, f))
+                    {
+                        var again = await TriageAsync(new[] { f });
+                        if (again.Unreachable.Count > 0) { unreachable.Add(f); continue; }
+                        failed.Add(f);   // not a PDF any more, damaged, or the password prompt was cancelled
+                        SettleSessionFile(f);
+                        continue;
+                    }
+                    restored++;
+                    var state = TDPdf.Services.SessionState.For(states, f);
+                    await ApplyTabViewStateAsync(state, applyViewMode: true);
+                    SettleSessionFile(f);
                 }
-                restored++;
-                var state = TDPdf.Services.SessionState.For(states, f);
-                await ApplyTabViewStateAsync(state, applyViewMode: true);
-            }
 
-            if (!string.IsNullOrEmpty(active))
-            {
-                var target = _tabs.FirstOrDefault(t =>
-                    TDPdf.Services.FilePathPolicy.SamePath(t.OriginalPath, active));
+                var target = front is not null && _tabs.Contains(front) ? front
+                    : string.IsNullOrEmpty(active) ? null
+                    : _tabs.FirstOrDefault(t => TDPdf.Services.FilePathPolicy.SamePath(t.OriginalPath, active));
                 if (target is not null)
                 {
                     ActivateContext(target);
                     RebuildTabStrip();
                 }
+                ReportSessionSkipped(restored, gone, failed, unreachable);
             }
-            ReportSessionSkipped(restored, missing, failed);
+            finally
+            {
+                _sessionRestoring = false;
+                Forwarded.Resume();
+            }
         }
 
-        private void ReportSessionSkipped(int restored, List<string> missing, List<string>? failed = null)
+        /// <summary>The last session's file is back, or is given up: closing no longer has to keep it.</summary>
+        private void SettleSessionFile(string path) =>
+            _sessionOwed.RemoveAll(f => TDPdf.Services.FilePathPolicy.SamePath(f, path));
+
+        /// <summary>
+        /// Looks up the files of the claimed session: the list ClaimSavedSession read under the lock,
+        /// rather than Settings.Default's startup copy. Working copies under %TEMP% are never reopened.
+        /// </summary>
+        private Task<(List<string> Present, List<string> Gone, List<string> Unreachable)> TriageSessionAsync() =>
+            TriageAsync(_sessionContributed);
+
+        // Off the UI thread: an offline share can take many seconds to answer.
+        private Task<(List<string> Present, List<string> Gone, List<string> Unreachable)> TriageAsync(IReadOnlyList<string> paths) =>
+            Task.Run(() => TDPdf.Services.SessionState.Triage(
+                paths, System.IO.File.Exists, _sessionRoots, System.IO.Path.GetTempPath()));
+
+        private void ReportSessionSkipped(int restored, List<string> missing, List<string>? failed = null, List<string>? unreachable = null)
         {
             string opened = restored == 1 ? "Restored 1 tab" : $"Restored {restored} tabs";
             string Names(List<string> paths) => paths.Count <= 3
@@ -2417,6 +2522,7 @@ namespace TDPdf
             var notes = new List<string>();
             if (missing.Count > 0) notes.Add($"{Names(missing)} no longer exist{(missing.Count == 1 ? "s" : "")}");
             if (failed is { Count: > 0 }) notes.Add($"{Names(failed)} could not be opened");
+            if (unreachable is { Count: > 0 }) notes.Add($"{Names(unreachable)} cannot be reached now and will be tried again next time");
             if (notes.Count == 0) { SetStatus(opened); return; }
             SetStatusHeld($"{opened}; {string.Join("; ", notes)}", 12000);
         }
@@ -2620,7 +2726,7 @@ namespace TDPdf
                 TDPdf.Properties.Settings.Default.ReopenSession = forget ? "No"
                     : alwaysRestore.IsChecked == true ? "Yes" : "Ask";
                 alwaysRestore.IsEnabled = !forget;
-                if (forget) { _sessionPending = false; ClearSavedSession(); HideSessionRestoreBar(); }
+                if (forget) { _sessionPending = false; _sessionOwed.Clear(); ClearSavedSession(); HideSessionRestoreBar(); }
                 else { try { TDPdf.Properties.Settings.Default.Save(); } catch { } }
             }
             forgetSession.Checked += ForgetSessionChanged;
@@ -2642,6 +2748,19 @@ namespace TDPdf
             confirmLinks.Checked += ConfirmOpenLinksSettingChanged;
             confirmLinks.Unchecked += ConfirmOpenLinksSettingChanged;
             panel.Children.Add(confirmLinks);
+
+            // The same for Edit Paragraph's "Don't ask again", which also had no way back.
+            var confirmCover = new CheckBox
+            {
+                Content = "Ask before covering a paragraph that can't be rewritten",
+                IsChecked = !TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt,
+                Foreground = BrushResource("TextPrimary"),
+                ToolTip = "Edit Paragraph covers the original and draws the new text over it when the document's own font can't be used. Ticking \"Don't ask again\" in that prompt clears this.",
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            confirmCover.Checked += ConfirmParagraphCoverSettingChanged;
+            confirmCover.Unchecked += ConfirmParagraphCoverSettingChanged;
+            panel.Children.Add(confirmCover);
 
             // Consent for usage and crash reporting. Sits with the other privacy switches rather
             // than in About, matching where every user preference already lives.
@@ -2691,7 +2810,8 @@ namespace TDPdf
                 Content = "Close",
                 Style = (Style)FindResource("DarkButton"),
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Padding = new Thickness(18, 6, 18, 6)
+                Padding = new Thickness(18, 6, 18, 6),
+                IsCancel = true   // Esc closes Settings; every change is already applied
             };
             close.Click += (_, _) => win.Close();
             panel.Children.Add(close);
@@ -2778,6 +2898,23 @@ namespace TDPdf
             SetStatus(requested
                 ? "Recently opened files are no longer remembered"
                 : "Recently opened files will be remembered");
+        }
+
+        // The paragraph-cover question's "Don't ask again", made two-way like the link one below.
+        private void ConfirmParagraphCoverSettingChanged(object sender, RoutedEventArgs e)
+        {
+            if (sender is not CheckBox cb)
+                return;
+
+            bool ask = cb.IsChecked == true;
+            if (TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt == !ask)
+                return;
+
+            TDPdf.Properties.Settings.Default.SkipParagraphCoverPrompt = !ask;
+            TDPdf.Properties.Settings.Default.Save();
+            SetStatus(ask
+                ? "Edit Paragraph will ask before covering the original"
+                : "Edit Paragraph will cover the original without asking");
         }
 
         // Makes the link-confirmation opt-out two-way. The stored setting is the negative
@@ -4490,7 +4627,7 @@ namespace TDPdf
             // Work out which pending values belong to this field BEFORE it is removed, while its
             // widgets can still be found.
             var pendingKeys = FormKeysOfField(_selectedFormWidget);
-            string radioName = NearestPartialName(_selectedFormWidget);
+            string radioName = TDPdf.Services.FormFieldSiblings.QualifiedName(_selectedFormWidget);
 
             PushDocUndo();   // writes pending values into the document first, so Undo brings them back
             bool removed = TDPdf.Services.PdfFormBuilder.RemoveField(_doc, _selectedFormWidget);
@@ -4498,7 +4635,7 @@ namespace TDPdf
 
             // The field is gone, so its typed values must not linger: they would be re-applied to a
             // reused object number, and a radio group's name would keep a selection for nothing.
-            foreach (int k in pendingKeys) { _formTextValues.Remove(k); _formCheckValues.Remove(k); }
+            foreach (int k in pendingKeys) { _formTextValues.Remove(k); _formCheckValues.Remove(k); _formRadioValues.Remove("#" + k); }
             if (radioName.Length > 0 && !AnyWidgetNamed(radioName)) _formRadioValues.Remove(radioName);
 
             MarkDirty();
@@ -4529,15 +4666,7 @@ namespace TDPdf
             return keys;
         }
 
-        /// <summary>The first /T found walking up from the widget (a radio group's name).</summary>
-        private static string NearestPartialName(PdfSharpCore.Pdf.PdfDictionary widget)
-        {
-            foreach (var node in PdfItems.Ancestors(widget))
-                if (node.Elements["/T"] is PdfSharpCore.Pdf.PdfString t && t.Value.Length > 0) return t.Value;
-            return "";
-        }
-
-        /// <summary>True when any remaining widget's nearest partial name is <paramref name="name"/>.</summary>
+        /// <summary>True when any remaining widget's fully qualified name is <paramref name="name"/>.</summary>
         private bool AnyWidgetNamed(string name)
         {
             if (_doc is null) return false;
@@ -4550,7 +4679,7 @@ namespace TDPdf
                     var elem = annots.Elements[i];
                     var w = elem as PdfSharpCore.Pdf.PdfDictionary ?? (elem as PdfSharpCore.Pdf.Advanced.PdfReference)?.Value as PdfSharpCore.Pdf.PdfDictionary;
                     if (w is null || w.Elements["/Subtype"]?.ToString()?.Contains("Widget") != true) continue;
-                    if (NearestPartialName(w) == name) return true;
+                    if (TDPdf.Services.FormFieldSiblings.QualifiedName(w) == name) return true;
                 }
             }
             return false;
@@ -4714,7 +4843,7 @@ namespace TDPdf
         // header there for why that is fail-closed rather than best-effort.
 
         /// <summary>Redaction marks pending across the whole document.</summary>
-        private int PendingRedactionCount => _redactionMarks.Values.Sum(list => list.Count);
+        private int PendingRedactionCount => _ctx.RedactionMarkCount;
 
         /// <summary>
         /// The on-canvas look of a redaction mark: translucent red under a dashed red border.
@@ -4838,18 +4967,36 @@ namespace TDPdf
         private void RedactAllSearchMatches()
         {
             if (_doc is null || _currentFile is null) { SetStatus("Redact: no document open"); return; }
-            if (_allSearchRects.Count == 0) { SetStatus("Redact: search for something first"); return; }
+            if (_ctx.SearchGaps.Pages is not null && _ctx.SearchGaps.File != _currentFile)
+            {
+                // The matches belong to the document as it was: pages may have moved or changed since.
+                _ = RunSearch(_searchBox?.Text ?? "");
+                SetStatus("Redact: the document changed, so TDPdf is searching it again. Check the result, then try again");
+                return;
+            }
+            var gaps = CurrentSearchGaps();
+            if (_allSearchRects.Count == 0 && gaps.Count == 0) { SetStatus("Redact: search for something first"); return; }
 
             int added = 0, unplaceable = 0;
+            var unplacedPages = new HashSet<int>();
             var touched = new HashSet<int>();
 
             foreach (var (pageIndex, hits) in _allSearchRects)
             {
-                if (pageIndex < 0 || pageIndex >= _doc.PageCount) continue;
-                var (rw, rh) = EnsureRenderDims(pageIndex);
-                if (rw <= 0 || rh <= 0) { unplaceable += hits.Count; continue; }
+                PdfPage page;
+                int rw, rh;
+                try
+                {
+                    (rw, rh) = EnsureRenderDims(pageIndex);
+                    page = _doc.Pages[pageIndex];
+                }
+                catch (Exception ex)
+                {
+                    Telemetry.TrackCrash(ex, "RedactMatches", recoverable: true);
+                    (rw, rh, page) = (0, 0, null!);
+                }
+                if (rw <= 0 || rh <= 0) { unplaceable += hits.Count; unplacedPages.Add(pageIndex); continue; }
 
-                var page = _doc.Pages[pageIndex];
                 if (!_redactionMarks.TryGetValue(pageIndex, out var marks))
                     _redactionMarks[pageIndex] = marks = new List<Rect>();
 
@@ -4859,7 +5006,7 @@ namespace TDPdf
                         page,
                         new TDPdf.Services.PdfiumInterop.PdfRect(Left: left, Bottom: bottom, Right: right, Top: top));
                     var (x, y, w, h) = TDPdf.Services.PdfPageGeometry.PdfRectToCanvas(page, user, rw, rh);
-                    if (w <= 0 || h <= 0) { unplaceable++; continue; }
+                    if (w <= 0 || h <= 0) { unplaceable++; unplacedPages.Add(pageIndex); continue; }
 
                     var rect = new Rect(x, y, w, h);
                     // Pressing the button twice is a plausible thing to do, and the second mark
@@ -4879,7 +5026,10 @@ namespace TDPdf
             {
                 SetStatus(unplaceable > 0
                     ? "Redact: those matches could not be placed on their pages, so nothing was marked"
-                    : "Redact: every match is already marked");
+                    : _allSearchRects.Count == 0
+                        ? "Redact: no matches found"
+                        : "Redact: every match is already marked");
+                WarnSearchGaps(gaps, unplacedPages);
                 return;
             }
 
@@ -4897,6 +5047,14 @@ namespace TDPdf
                 : "";
             SetStatus($"{added} match{(added == 1 ? "" : "es")} marked on {touched.Count} " +
                       $"page{(touched.Count == 1 ? "" : "s")}. Review them, then press Redact Permanently{tail}");
+            WarnSearchGaps(gaps, unplacedPages);
+        }
+
+        /// <summary>Names the pages "Redact matches" may have left something on, when there are any.</summary>
+        private void WarnSearchGaps(IReadOnlyDictionary<int, TDPdf.Services.SearchGap> gaps, IReadOnlyCollection<int> unplaced)
+        {
+            if (TDPdf.Services.SearchCoverage.Warning(gaps, unplaced) is { } warning)
+                TdpDialog.Show(this, warning, "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         // ── The settings / confirm bar ───────────────────────────────────────────────────
@@ -5025,32 +5183,46 @@ namespace TDPdf
             // although page geometry alone gives the same frame the marks were drawn in. Only a
             // degenerate page box, which has no frame at all, still stops it.
             var rects = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>>();
+            var unmapped = new List<int>();
             foreach (var (pageIndex, marks) in _redactionMarks)
             {
                 if (marks.Count == 0) continue;
-                if (pageIndex < 0 || pageIndex >= _doc.PageCount) continue;
-                var dims = EnsureRenderDims(pageIndex);
-                if (dims.w <= 0 || dims.h <= 0)
+                try
                 {
-                    TdpDialog.Show(this,
-                        $"Page {pageIndex + 1} has marks, but its page size could not be read, so TDPdf cannot " +
-                        "map them onto the page. Nothing was redacted.",
-                        "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    var dims = EnsureRenderDims(pageIndex);
+                    if (pageIndex < 0 || pageIndex >= _doc.PageCount || dims.w <= 0 || dims.h <= 0)
+                    {
+                        unmapped.Add(pageIndex);
+                        continue;
+                    }
+                    var page = _doc.Pages[pageIndex];
+                    // The canvas-to-PDF mapping lives in the service beside the pipeline that consumes
+                    // it, not here: it is page geometry, it is where a wrong rectangle would silently
+                    // redact the wrong thing, and out there it is reachable by the tests.
+                    rects[pageIndex] = marks
+                        .Select(m => TDPdf.Services.PdfPageGeometry.CanvasRectToPdf(
+                            page, m.X, m.Y, m.Width, m.Height, dims.w, dims.h))
+                        .ToList();
                 }
-                var page = _doc.Pages[pageIndex];
-                // The canvas-to-PDF mapping lives in the service beside the pipeline that consumes
-                // it, not here: it is page geometry, it is where a wrong rectangle would silently
-                // redact the wrong thing, and out there it is reachable by the tests.
-                rects[pageIndex] = marks
-                    .Select(m => TDPdf.Services.PdfPageGeometry.CanvasRectToPdf(
-                        page, m.X, m.Y, m.Width, m.Height, dims.w, dims.h))
-                    .ToList();
+                catch (Exception ex)
+                {
+                    Telemetry.TrackCrash(ex, "Redact", recoverable: true);
+                    unmapped.Add(pageIndex);
+                }
+            }
+            if (unmapped.Count > 0)
+            {
+                TdpDialog.Show(this,
+                    $"TDPdf could not read {TDPdf.Services.SearchCoverage.Pages(unmapped)}, so it cannot " +
+                    "apply the marks there. Nothing was redacted.",
+                    "Redact", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetStatus("Redaction refused. The document was not changed");
+                return;
             }
             if (rects.Count == 0) { SetStatus("Redact: nothing marked"); return; }
 
             // Pre-flight. PDFium's content generator silently discards non-device colour, shadings,
-            // inline images and soft masks from any stream it rewrites, so removing one object from
+            // inline images, soft masks and some text from any stream it rewrites, so removing one object from
             // a page carrying those can recolour or delete something else on it. Those pages can
             // only be redacted by rasterising, which the user has to agree to.
             var raster = new HashSet<int>();
@@ -5066,19 +5238,19 @@ namespace TDPdf
 
             int markCount = PendingRedactionCount;
 
-            // Redaction reloads the document from the redacted file, and unsaved annotations are
-            // overlay state tied to the old one — the same reason a crop or a page delete drops
-            // them. Say so first rather than letting the user find out afterwards.
-            int pendingAnnotations = _annotations.Values.Sum(list => list.Count);
-            string annotationNote = pendingAnnotations == 0 ? "" :
-                $"\n\n{pendingAnnotations} unsaved annotation{(pendingAnnotations == 1 ? "" : "s")} " +
-                "will be discarded. Save the document first if you want to keep them.";
+            // What the user added lives in _annotations, saved or not, and is written into the page
+            // again by every save. Anything touching a mark therefore goes with it; the rest stays.
+            var areas = _redactionMarks.Where(kv => kv.Value.Count > 0).ToDictionary(kv => kv.Key,
+                kv => (IReadOnlyList<RedactionOverlay.Box>)kv.Value
+                    .Select(m => new RedactionOverlay.Box(m.X, m.Y, m.Width, m.Height)).ToList());
+            var touched = RedactionOverlay.Touching(_annotations, areas, DrawnBox);
+            string annotationNote = RedactionOverlay.Note(touched);
 
             var confirm = TdpDialog.ShowYesNo(this,
                 $"Permanently remove the content under {markCount} marked area{(markCount == 1 ? "" : "s")}?\n\n" +
                 "The text and images underneath are deleted from the PDF, not covered over. " +
                 "This cannot be undone, and it clears the undo history." + annotationNote,
-                "Redact Permanently", "Cancel", "Redact", MessageBoxImage.Warning);
+                "Redact Permanently", "Cancel", "Redact", MessageBoxImage.Warning, defaultToCancel: true);
             if (confirm != MessageBoxResult.Yes) return;
 
             using var op = Telemetry.StartOperation("Redact");
@@ -5090,6 +5262,9 @@ namespace TDPdf
                 // Redact the CURRENT document, structural edits and all — not the file on disk,
                 // which may be several rotations and page deletions behind what is on screen.
                 NormalizeLiveDocumentForTool();
+                // Typed form values too: the reload reads them back from the file, and one under a mark
+                // has to be in the file to be removed from it.
+                if (HasPendingFormValues) WriteFormValuesToDocument();
                 await _pdfDocumentService.SaveAsync(() => _doc!.Save(source), CancellationToken.None);
 
                 TDPdf.Services.PdfRedaction.Result Run() =>
@@ -5105,14 +5280,15 @@ namespace TDPdf
 
                 // The scanned-page case, which only the engine can see: the marks fall inside an
                 // image, so there is no object to remove. Nothing was written, so asking now and
-                // running again costs one render and loses nothing.
-                if (!outcome.Ok && outcome.PagesNeedingRaster.Count > 0)
+                // running again costs one render and loses nothing. A second run can find pages the
+                // first one stopped short of, so it asks until no new page comes up.
+                while (!outcome.Ok && outcome.PagesNeedingRaster.Any(p => !raster.Contains(p)))
                 {
                     SetFileOperationBusy(false);
                     var pages = outcome.PagesNeedingRaster;
                     bool agreed = ConfirmRasterize(pages,
-                        pages.Select(p => $"Page {p + 1}: the marked area is part of an image, so there is " +
-                                          "nothing smaller to delete (this is what a scanned page looks like)")
+                        pages.Select(p => $"Page {p + 1}: the marked area is part of an image or a grouped drawing, so " +
+                                          "there is nothing smaller to delete (this is what a scanned page looks like)")
                              .ToList());
                     if (!agreed) { SetStatus("Redaction cancelled. The document was not changed"); return; }
                     foreach (int p in pages) raster.Add(p);
@@ -5140,7 +5316,7 @@ namespace TDPdf
                     return;
                 }
 
-                AdoptRedactedFile(result);
+                AdoptRedactedFile(result, touched);
 
                 string summary = $"Redacted {markCount} area{(markCount == 1 ? "" : "s")}: " +
                                  $"{outcome.ObjectsRemoved} object{(outcome.ObjectsRemoved == 1 ? "" : "s")} removed";
@@ -5169,6 +5345,7 @@ namespace TDPdf
                 TDPdf.Services.TempFilePolicy.TryDelete(source);
                 if (System.IO.File.Exists(result) && !string.Equals(result, _currentFile, StringComparison.OrdinalIgnoreCase))
                     TDPdf.Services.TempFilePolicy.TryDelete(result);
+                ReportFormWriteFailures();   // does nothing when every typed value could be written
             }
         }
 
@@ -5196,7 +5373,7 @@ namespace TDPdf
                 "selectable, or readable by a screen reader.\n\n" +
                 "Other pages, if any, are redacted normally and keep their text.",
                 "Rasterise and Redact", "Cancel",
-                "Redact", MessageBoxImage.Warning);
+                "Redact", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 
@@ -5210,7 +5387,8 @@ namespace TDPdf
         /// and the user, having been told the content was destroyed, would have no reason to look.
         /// The confirmation says this cannot be undone; this is what makes that true.
         /// </remarks>
-        private void AdoptRedactedFile(string redactedPath)
+        /// <param name="touched">The user's own marks that touch a redacted area; all others stay.</param>
+        private void AdoptRedactedFile(string redactedPath, IReadOnlyCollection<PageAnnotation> touched)
         {
             int selectedIdx = PageList.SelectedIndex;
 
@@ -5218,7 +5396,7 @@ namespace TDPdf
             // AdoptWorkingFile retires it.
             AdoptWorkingFile(redactedPath, null, () =>
             {
-                _annotations.Clear();
+                foreach (var list in _annotations.Values) list.RemoveAll(touched.Contains);
                 _redactionMarks.Clear();
                 ESignDropFieldsForLayoutChange(_ctx);
                 ClearMeasurement();
@@ -5234,6 +5412,49 @@ namespace TDPdf
 
                 ReselectAfterAdopt(selectedIdx);
             });
+        }
+
+        /// <summary>Everything a mark can draw on, in canvas pixels: its line width, and replaced text that runs past its box.</summary>
+        private RedactionOverlay.Box DrawnBox(PageAnnotation a)
+        {
+            var unknown = new RedactionOverlay.Box(double.NaN, 0, 0, 0);   // counts as touching
+            Rect r;
+            try
+            {
+                r = a switch
+                {
+                    TextEditAnnotation tea => Rect.Union(tea.OriginalBounds, TextEditHitBounds(tea)),
+                    ImageEditAnnotation iea => Rect.Union(iea.OriginalBounds, iea.TargetBounds),
+                    MarkupAnnotation markup => markup.UnionBounds(),
+                    _ => MarkBounds(a),
+                };
+                if (r.IsEmpty) return unknown;
+                if (a is TextEditAnnotation edit)
+                {
+                    // A paragraph edit is drawn line by line and can run out below the box it replaced.
+                    int lines = edit.NewContent.Replace("\r\n", "\n").Split('\n', '\r').Length;
+                    double bottom = edit.Position.Y + RedactionOverlay.TextHeight(lines, edit.LineHeight, edit.FontSize);
+                    if (bottom > r.Bottom) r.Height = bottom - r.Y;
+                }
+                else if (a is TextAnnotation text)
+                {
+                    // A text box of fixed size draws every line, also those past its lower edge, which may
+                    // point any way once the box is turned.
+                    int lines = text.Width > 0
+                        ? WrapTextToWidth(text.Content, text.FontSize, text.Width - 4, TextLayoutTypeface(text), text.LetterSpacing).Count
+                        : text.Content.Replace("\r\n", "\n").Split('\n', '\r').Length;
+                    double over = RedactionOverlay.TextHeight(lines, 0, text.FontSize) - MeasureTextAnnotation(text).Height;
+                    if (over > 0) r.Inflate(over, over);
+                }
+            }
+            catch (Exception ex)
+            {
+                Telemetry.TrackCrash(ex, "Redact", recoverable: true);
+                return unknown;
+            }
+            double line = a switch { InkAnnotation ink => ink.StrokeWidth, ShapeAnnotation shape => shape.StrokeWidth, _ => 0 };
+            r.Inflate(line / 2 + 2, line / 2 + 2);
+            return new RedactionOverlay.Box(r.X, r.Y, r.Width, r.Height);
         }
 
         /// <summary>
@@ -5287,7 +5508,7 @@ namespace TDPdf
                 "Saving now writes a file that still contains all of the marked content, and the marks " +
                 "themselves are not saved. Use Redact Permanently to remove the content first.",
                 "Save anyway", "Cancel",
-                "Unapplied Redactions", MessageBoxImage.Warning);
+                "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true);
             return answer == MessageBoxResult.Yes;
         }
 
@@ -5929,25 +6150,17 @@ namespace TDPdf
                     canvasBounds.X, canvasBounds.Y, canvasBounds.Width, canvasBounds.Height,
                     renderW, renderH, page.Width, page.Height);
 
-                var words = page.GetWords()
-                    .Where(w =>
-                    {
-                        var b = PdfBoxExtent.Of(w.BoundingBox);
-                        return PdfPageGeometry.ContainsCenter(region, b.Left, b.Bottom, b.Right, b.Top);
-                    })
-                    .ToList();
-
-                if (words.Count == 0)
+                string text = TextRunService.TextInRegion(page, region, out int wordCount);
+                if (wordCount == 0)
                 {
                     SetStatus("No text found in selection");
                     ClearTextSelection();
                     return;
                 }
 
-                _selectedText = WordsToText(words);
+                _selectedText = text;
 
                 Clipboard.SetText(_selectedText);
-                int wordCount = words.Count;
                 SetStatus($"Copied {wordCount} word(s) to clipboard");
             }
             catch (Exception ex)
@@ -5955,52 +6168,6 @@ namespace TDPdf
                 SetStatus($"Text extraction error: {ex.Message}");
                 ClearTextSelection();
             }
-        }
-
-        /// <summary>
-        /// Converts a collection of PdfPig words to a properly ordered string.
-        /// Sorts top-to-bottom then left-to-right, groups into lines using a
-        /// dynamic threshold (~40% of average word height) so words at slightly
-        /// different baselines still land on the correct line.
-        ///
-        /// Deliberately NOT column-aware, unlike the flowing selection (#185). This serves the
-        /// rectangle marquee, where the user has already drawn the region by hand: the words are an
-        /// arbitrary geometric subset, so there is no page text width to measure "spans most of the
-        /// width" against and no way to tell a marquee that deliberately crossed a gutter from one
-        /// that did not. Drag inside a single column and a pure row sweep is already the right
-        /// answer; to read a whole two-column page in order, use the flowing selection instead.
-        /// </summary>
-        private static string WordsToText(IEnumerable<UglyToad.PdfPig.Content.Word> source)
-        {
-            // Corner min/max, not PdfPig's raw Top/Left/Height: those are wrong for quarter-turned,
-            // upside-down or mirrored text (negative heights, lines that never group).
-            var words = source
-                .Select(w => (Word: w, Box: PdfBoxExtent.Of(w.BoundingBox)))
-                .OrderByDescending(x => x.Box.Top)
-                .ThenBy(x => x.Box.Left)
-                .ToList();
-            if (words.Count == 0) return string.Empty;
-
-            // Dynamic threshold: 40% of average word height, minimum 4 PDF units
-            double avgH = words.Average(x => x.Box.Top - x.Box.Bottom);
-            double thresh = Math.Max(4.0, avgH * 0.4);
-
-            var lines = new List<List<(UglyToad.PdfPig.Content.Word Word, (double Left, double Bottom, double Right, double Top) Box)>>();
-            double lineY = double.MaxValue;
-            foreach (var x in words)
-            {
-                if (Math.Abs(x.Box.Top - lineY) > thresh)
-                {
-                    lines.Add([]);
-                    lineY = x.Box.Top;
-                }
-                lines[^1].Add(x);
-            }
-
-            // Re-sort each line by X in case the top-Y sort caused any grouping
-            // to pull words into the wrong order within a line.
-            return string.Join("\n", lines.Select(l =>
-                string.Join(" ", l.OrderBy(x => x.Box.Left).Select(x => x.Word.Text))));
         }
 
         // ============================================================
@@ -6474,6 +6641,7 @@ namespace TDPdf
                 RestorePolyPreview(pageIndex);
                 RestoreMeasurement(pageIndex);
                 ApplyTextSelectionQuads(pageIndex);
+                RestoreSearchHighlights(pageIndex);
                 return;
             }
 
@@ -6739,6 +6907,7 @@ namespace TDPdf
             // Flowing text-selection quads live on this canvas too and were wiped by the clear;
             // repaint them last so they sit on top and survive every re-render.
             ApplyTextSelectionQuads(pageIndex);
+            RestoreSearchHighlights(pageIndex);
             // A selection of several marks has no single border to re-add: rebuild its outlines.
             RestoreMultiSelectionChrome(pageIndex);
             // A selected picture's box and handles (#244).
@@ -7248,6 +7417,7 @@ namespace TDPdf
             string? superseded = _currentFile;
             _doc = opened ?? PdfReader.Open(path, PdfDocumentOpenMode.Modify);
             _currentFile = path;
+            ShowSearchStatus();   // an open search bar describes the document before this
             try { previous?.Close(); } catch { /* the old instance is discarded either way */ }
             try { afterSwap?.Invoke(); }
             finally
@@ -7269,16 +7439,17 @@ namespace TDPdf
         /// or pages since deleted. Undo keeps its own bytes in memory, so nothing needs the file.
         /// Only files <see cref="TDPdf.Services.TempFileSet"/> owns are touched: the user's own file
         /// is never owned, so it can never be deleted here. A file that cannot be deleted yet (still
-        /// open) stays owned and is removed when the tab closes.
+        /// open) stays owned and goes with the next one retired, or when the tab closes.
         /// </summary>
         private void RetireWorkingCopy(string? superseded)
         {
             if (string.IsNullOrEmpty(superseded)) return;
             if (string.Equals(superseded, _currentFile, StringComparison.OrdinalIgnoreCase)) return;
             if (_heldWorkingFiles.Contains(superseded)) return;
-            if (!TDPdf.Services.TempFilePolicy.IsOurs(superseded) || !_ctx.TempFiles.Contains(superseded)) return;
-            if (TDPdf.Services.TempFilePolicy.TryDelete(superseded) || !System.IO.File.Exists(superseded))
-                _ctx.TempFiles.Release(superseded);
+            // A tab handed over from another window can have one of these files as the document itself.
+            if (TDPdf.Services.FilePathPolicy.SamePath(superseded, _ctx.OriginalPath)) return;
+            if (!TDPdf.Services.TempFilePolicy.IsOurs(superseded)) return;
+            _ctx.TempFiles.Retire(superseded);
         }
 
         /// <summary>
@@ -8366,10 +8537,6 @@ namespace TDPdf
 
                 PagePreviewPanel.ScrollToTop();
                 RenderPage(PageList.SelectedIndex);
-                // Re-highlight search results on this page if a search is active
-                if (_searchBar is not null && _searchBar.Visibility == Visibility.Visible
-                    && _allSearchRects.Count > 0)
-                    HighlightSearchResultsOnCurrentPage();
             }
         }
 

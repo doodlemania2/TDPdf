@@ -126,6 +126,13 @@ namespace TDPdf.Services
         public static List<string> ParseRecent(string? stored) =>
             string.IsNullOrEmpty(stored) ? new List<string>() : FilePathPolicy.NormalizeDistinct(stored.Split('|'));
 
+        /// <summary>
+        /// The recent folders a dialog may show: none while the user has asked TDPdf not to remember
+        /// recent files, whatever is still stored.
+        /// </summary>
+        public static List<string> OfferedRecent(string? stored, bool dontRemember) =>
+            dontRemember ? new List<string>() : ParseRecent(stored);
+
         /// <summary>Writes the '|'-joined setting value ('|' is illegal in Windows paths).</summary>
         public static string SerializeRecent(IEnumerable<string> list) => string.Join("|", list);
     }

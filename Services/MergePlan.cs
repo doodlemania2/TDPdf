@@ -6,8 +6,9 @@ namespace TDPdf.Services
     internal sealed class MergeSource
     {
         internal MergeSource(int id, string displayName, string workPath, int pageCount,
-                             bool isOpenDocument = false, bool isTemporary = false)
+                             bool isOpenDocument = false, bool isTemporary = false, bool isRepaired = false)
         {
+            IsRepaired = isRepaired;
             IsTemporary = isTemporary;
             Id = id;
             DisplayName = displayName;
@@ -33,10 +34,13 @@ namespace TDPdf.Services
         internal bool IsOpenDocument { get; }
 
         /// <summary>
-        /// <see cref="WorkPath"/> is a copy TDPdf made (a decrypted file, a snapshot of the open
+        /// <see cref="WorkPath"/> is a copy TDPdf made (a decrypted or repaired file, a snapshot of the open
         /// document) and is deleted once the merge is over; otherwise it is the user's own file.
         /// </summary>
         internal bool IsTemporary { get; }
+
+        /// <summary>The user's file was damaged and <see cref="WorkPath"/> is a repaired copy of it.</summary>
+        internal bool IsRepaired { get; }
     }
 
     /// <summary>One page of one source.</summary>

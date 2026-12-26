@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace TDPdf.Services
 {
@@ -35,6 +36,38 @@ namespace TDPdf.Services
                 return StreamHasEncryption(fs);
             }
             catch { return false; }
+        }
+
+        private const int ChunkBytes = 64 * 1024;
+        private const int OverlapChars = 64;
+
+        /// <summary>The standard security handler's own dictionary, for a file whose trailer is gone.</summary>
+        private static readonly Regex s_handler = new(@"/Filter\s{0,16}/Standard(?![A-Za-z])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The careful form of <see cref="FileHasEncryption"/>, for a caller about to rewrite a damaged file
+        /// and so drop whatever protects it. A damaged file can keep its trailer anywhere or have lost it, so
+        /// the whole file is read, and a file that cannot be read counts as protected.
+        /// </summary>
+        internal static bool SourceMayBeProtected(string path)
+        {
+            try
+            {
+                using var fs = File.OpenRead(path);
+                var buffer = new byte[ChunkBytes];
+                string carry = "";
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    string text = carry + Encoding.Latin1.GetString(buffer, 0, read);
+                    // The "x" keeps a name cut off at the end of this piece from counting; the overlap sees it whole.
+                    if (ContainsEncryptKey(text + "x") || s_handler.IsMatch(text + "x")) return true;
+                    carry = text.Length > OverlapChars ? text[^OverlapChars..] : text;
+                }
+                return ContainsEncryptKey(carry) || s_handler.IsMatch(carry);
+            }
+            catch { return true; }
         }
 
         internal static bool StreamHasEncryption(Stream fs)

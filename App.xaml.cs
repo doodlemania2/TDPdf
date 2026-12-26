@@ -53,16 +53,16 @@ namespace TDPdf
         private static InstallScope NewInstallScope =>
             IsSystemContextSafe() ? InstallScope.PerMachine : InstallScope.PerUser;
 
-        // The install lock's scope (Services/InstallerExitCodes): one machine-wide install at a time,
-        // and one per user for per-user installs, which never share files with anyone else's.
-        private static string InstallLockKey() => InstallLockKey(NewInstallScope);
-
-        private static string InstallLockKey(InstallScope scope)
+        // The install lock for a scope (Services/InstallLock): one machine-wide install at a time, and
+        // one per user for per-user installs, which never share files with anyone else's.
+        private static IDisposable AcquireInstallLock(InstallScope scope)
         {
-            if (scope == InstallScope.PerMachine) return "Machine";
-            string? sid = null;
-            try { sid = WindowsIdentity.GetCurrent().User?.Value; } catch { /* fall back below */ }
-            return "User-" + (sid ?? Environment.UserName);
+            bool machineWide = scope == InstallScope.PerMachine;
+            return InstallLock.Acquire(
+                InstallLock.PathFor(machineWide,
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)),
+                machineWide);
         }
 
         /// <summary>
@@ -268,7 +268,8 @@ namespace TDPdf
         {
             // --new-window and --read-only (split view) both mean "a window of its own": folding them into
             // the running window would drop the read-only flag, or undo the drag that asked for a new window.
-            bool isTearOffLaunch = WindowLaunch.Parse(e.Args).SeparateWindow;
+            var launch = WindowLaunch.Parse(e.Args);
+            bool isTearOffLaunch = launch.SeparateWindow;
             if (!isTearOffLaunch && SafeSetting(() => TDPdf.Properties.Settings.Default.SingleInstanceTabs, true))
             {
                 try
@@ -276,10 +277,7 @@ namespace TDPdf
                     _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
                     if (!createdNew)
                     {
-                        string payload = (e.Args.Length > 0 && File.Exists(e.Args[0]))
-                            ? e.Args[0]
-                            : string.Empty;
-                        if (TrySendToRunningInstance(payload))
+                        if (TrySendToRunningInstance(OpenRequest.Resolve(launch, File.Exists)))
                         {
                             Shutdown(0);
                             return true;
@@ -361,7 +359,7 @@ namespace TDPdf
             Telemetry.TrackEvent("Install.Start", InstallProps(silent));
             try
             {
-                using (InstallerExitCodes.Acquire(InstallLockKey()))
+                using (AcquireInstallLock(NewInstallScope))
                     DoInstall(wantDesktop: false);
                 InstallLog.Write("INSTALL OK");
                 Telemetry.TrackEvent("Install.Success", InstallProps(silent));
@@ -390,7 +388,7 @@ namespace TDPdf
             try
             {
                 bool done;
-                using (InstallerExitCodes.Acquire(InstallLockKey()))
+                using (AcquireInstallLock(NewInstallScope))
                     done = Uninstall(silent: silent);
                 InstallLog.Write(done ? "UNINSTALL OK" : "UNINSTALL NOT DONE");
                 Telemetry.TrackEvent("Uninstall.Success", InstallProps(silent));
@@ -635,9 +633,9 @@ namespace TDPdf
             "TDPdf.SingleInstance.Pipe." + InstanceIdentity.Suffix;
         private Mutex? _singleInstanceMutex;
 
-        // Sends a file path (or empty string = "just focus") to the running
+        // Sends a file and page (OpenRequest.Send; an empty line = "just focus") to the running
         // instance over a named pipe. Returns false if no instance answered.
-        private static bool TrySendToRunningInstance(string payload)
+        private static bool TrySendToRunningInstance(OpenRequest? request)
         {
             try
             {
@@ -650,8 +648,7 @@ namespace TDPdf
                     TokenImpersonationLevel.Identification, HandleInheritability.None);
                 client.Connect(3000);
                 if (!PipeOwnedByCurrentUser(client)) return false;
-                using var writer = new StreamWriter(client) { AutoFlush = true };
-                writer.WriteLine(payload);
+                OpenRequest.Send(client, request);
                 return true;
             }
             catch
@@ -736,11 +733,11 @@ namespace TDPdf
                     using var server = CreateServerPipe();
                     server.WaitForConnection();
                     using var reader = new StreamReader(server);
-                    string? line = reader.ReadLine();
+                    var (path, page) = OpenRequest.ReadMessage(reader);
                     Dispatcher.Invoke(() =>
                     {
                         if (Current?.MainWindow is MainWindow mw)
-                            mw.OpenPathFromAnotherInstance(line);
+                            mw.OpenPathFromAnotherInstance(path, page);
                     });
                 }
                 catch
@@ -974,7 +971,7 @@ namespace TDPdf
                 InstallLog.WriteHeader("INSTALL (interactive)", Array.Empty<string>());
                 // Same lock as /install, so this cannot race an Intune install of the same scope
                 // over the same files; a held lock surfaces as the failure dialog below.
-                using (InstallerExitCodes.Acquire(InstallLockKey(scope)))
+                using (AcquireInstallLock(scope))
                     DoInstall(wantDesktop, scope);
             }
             catch (Exception ex)
@@ -1268,8 +1265,8 @@ namespace TDPdf
                 // format the Settings app parses.
                 key.SetValue("EstimatedSize",        (int)Math.Max(1, fi.Length / 1024), RegistryValueKind.DWord);
                 key.SetValue("InstallDate",          DateTime.Now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture));
-                key.SetValue("URLInfoAbout",         "https://github.com/doodlemania2/TDPdf");
-                key.SetValue("HelpLink",             "https://github.com/doodlemania2/TDPdf/issues");
+                key.SetValue("URLInfoAbout",         "https://github.com/The-Doodle-Project/TDPdf");
+                key.SetValue("HelpLink",             "https://github.com/The-Doodle-Project/TDPdf/issues");
             }
             InstallLog.Write("Wrote Add/Remove Programs entry");
 
@@ -1589,8 +1586,9 @@ namespace TDPdf
         {
             MessageBoxResult Prompt(string message, string title, MessageBoxButton buttons, MessageBoxImage image) =>
                 owner != null
-                    ? TdpDialog.Show(owner, message, title, buttons, image)
-                    : MessageBox.Show(message, title, buttons, image);
+                    ? TdpDialog.Show(owner, message, title, buttons, image, defaultToCancel: buttons == MessageBoxButton.YesNo)
+                    : MessageBox.Show(message, title, buttons, image,
+                        buttons == MessageBoxButton.YesNo ? MessageBoxResult.No : MessageBoxResult.None);
 
             if (!silent)
             {

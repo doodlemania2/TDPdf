@@ -803,8 +803,8 @@ namespace TDPdf
         }
 
         // Grid scroll tracking (upstream v1.6.4): sets the statusbar page counter to the tile whose
-        // center is nearest the viewport center. Each tile carries its page index in its Tag (the
-        // primary PageImage tagged in RenderPage, secondaries when appended). Uses TranslatePoint on
+        // center is nearest the viewport center. Each tile carries its page index in its Tag (secondaries
+        // when appended); the primary tile's is on the PageImage inside it (RenderPage). Uses TranslatePoint on
         // both tile edges so any grid zoom transform is accounted for. Deliberately leaves
         // PageList.SelectedIndex untouched (a Grid selection change scroll-jumps and re-renders).
         private void UpdateGridCurrentPageCounter(bool showBadge = false)
@@ -815,8 +815,9 @@ namespace TDPdf
             double minDist = double.MaxValue;
             foreach (UIElement child in _pageContentPanel.Children)
             {
-                if (child is not FrameworkElement fe || fe.Tag is not int pageIdx || fe.ActualHeight <= 0)
-                    continue;
+                if (child is not FrameworkElement fe || fe.ActualHeight <= 0) continue;
+                object? tag = ReferenceEquals(child, _pageContentPanel.Children[0]) ? PageImage.Tag : fe.Tag;
+                if (tag is not int pageIdx) continue;
                 try
                 {
                     double topY    = fe.TranslatePoint(new Point(0, 0), PagePreviewPanel).Y;

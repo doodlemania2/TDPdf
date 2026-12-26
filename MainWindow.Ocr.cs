@@ -863,6 +863,7 @@ namespace TDPdf
             // Disposed on every path, including an OCR or draw exception mid-document (it used to be closed
             // by hand on two of the three exits and leaked on the third).
             using var outDoc = PdfReader.Open(src, PdfDocumentOpenMode.Modify);
+            PdfSaveNormalizer.ScrubNullContents(outDoc);
             int pages = outDoc.PageCount;
             int[] allPages = [.. Enumerable.Range(0, pages)];
             int processed = 0;

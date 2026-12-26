@@ -69,6 +69,7 @@ namespace TDPdf.Services
                 foreach (int i in targets)
                     foreach (var d in CategoryDicts(InheritedResources(doc.Pages[i]))) targetDicts.Add(d);
 
+                var unwalked = new List<int>();
                 for (int i = 0; i < doc.PageCount; i++)
                 {
                     var page = doc.Pages[i];
@@ -85,7 +86,15 @@ namespace TDPdf.Services
                     catch
                     {
                         foreach (var d in dicts) unsafeDicts.Add(d);
+                        // Keeping everything would keep a removed picture in the file.
+                        if (targets.Contains(i)) unwalked.Add(i);
                     }
+                }
+                if (unwalked.Count > 0 && onlyCategories is null)
+                {
+                    error = $"what {SearchCoverage.Pages(unwalked)} draws could not be read, " +
+                            "so removed pictures might stay in the file";
+                    return false;
                 }
 
                 foreach (int i in targets)

@@ -12,7 +12,7 @@
     ],
     "mutation-level": "Standard",
     "reporters": ["json", "html", "dots"],
-    "thresholds": { "high": 90, "low": 75, "break": 70 },
+    "thresholds": { "high": 95, "low": 90, "break": 70 },
     "concurrency": 2,
     "break-on-initial-test-failure": true
   }

@@ -118,14 +118,21 @@ internal static class InvertedText
         }
         foreach (var w in quarter.Concat(sideways))
         {
-            var (_, b, _, t) = E(w);
+            // The letters' own boxes: a word's box starts at the pen, a little before the first letter's ink.
+            var ink = w.Letters.Select(l => PdfBoxExtent.Of(l.BoundingBox)).ToList();
+            double b = ink.Min(i => i.Bottom), t = ink.Max(i => i.Top);
             Check($"runs: quarter-turned \"{w.Text}\" has a line band covering its ink",
-                  runs.Lines.Any(l => l.Top >= t - 0.01 && l.Bottom <= b + 0.01), $"ink [{b:F1},{t:F1}]");
+                  runs.Lines.Any(l =>
+                  {
+                      // A turned line's band is in the line's own frame.
+                      var band = TextAngle.BoxToPage(l.Angle, l.Left, l.Bottom, l.Right, l.Top);
+                      return band.Top >= t - 0.01 && band.Bottom <= b + 0.01;
+                  }), $"ink [{b:F1},{t:F1}]");
         }
     }
 
     /// <summary>
-    /// TableExtractor.BuildGrid and MainWindow.WordsToText group words into rows by box top and
+    /// TableExtractor.BuildGrid and TextRunService.TextInRegion group words into rows by box top and
     /// into columns by box left. A 3 x 2 table drawn upright, upside down and quarter-turned must
     /// give the same cells (in reading order of the DISPLAYED frame, as PdfPig reports it).
     /// </summary>

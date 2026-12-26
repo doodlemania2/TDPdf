@@ -285,7 +285,7 @@ namespace TDPdf.Services
                     $"Disconnect from {host}?\n\n" +
                     "This removes the sign-in from this computer. If you connected with an API token, it stays " +
                     $"valid on {host} until you delete it there, under Settings → API Tokens.",
-                    "Disconnect", "Cancel", "Electronic Signature", MessageBoxImage.Question);
+                    "Disconnect", "Cancel", "Electronic Signature", MessageBoxImage.Question, defaultToCancel: true);
                 if (answer != MessageBoxResult.Yes) return;
                 if (DocumensoCredentialStore.Delete())
                 {

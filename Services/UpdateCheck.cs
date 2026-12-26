@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Text.Json;
 using Microsoft.Win32;
 using TDPdf.Diagnostics;
 
@@ -29,7 +28,7 @@ namespace TDPdf.Services
     /// rule every cycle.
     /// </para>
     /// <para>
-    /// <b>The check is a plain HTTPS GET to the public releases API</b> and carries nothing about
+    /// <b>The check is a plain HTTPS GET of https://tdpdf.com/version.json</b> and carries nothing about
     /// the user or their documents — no identifier, no document state, not even the installed
     /// version (the comparison happens here, on the device). It is disclosed in
     /// <c>PRIVACY.md</c> and an administrator can switch it off fleet-wide with
@@ -38,8 +37,7 @@ namespace TDPdf.Services
     /// </remarks>
     internal static class UpdateCheck
     {
-        private const string ReleasesApi =
-            "https://api.github.com/repos/doodlemania2/TDPdf/releases/latest";
+        private const string VersionUrl = "https://tdpdf.com/version.json";
 
         /// <summary>Administrator switch, alongside the telemetry policy and for the same reasons.</summary>
         private const string PolicyPath = @"SOFTWARE\Policies\TDPdf\Update";
@@ -132,21 +130,22 @@ namespace TDPdf.Services
 
         private static async Task<Version?> FetchLatestAsync()
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            // GitHub rejects a request with no User-Agent outright.
-            http.DefaultRequestHeaders.Add("User-Agent", "TDPdf");
-            http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
+            // No redirects, so the answer can only come from tdpdf.com, and no cookies, so
+            // nothing carries over from one check to the next.
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+            using var http = new HttpClient(handler);
+            http.DefaultRequestHeaders.Add("User-Agent", "TDPdf");   // the name only, no version
+            http.DefaultRequestHeaders.Add("Accept", "application/json");
 
-            using var response = await http.GetAsync(ReleasesApi).ConfigureAwait(false);
+            // One limit for headers and body: HttpClient.Timeout stops counting once headers arrive.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var response = await http.GetAsync(VersionUrl, HttpCompletionOption.ResponseHeadersRead, limit.Token)
+                .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return null;
 
-            string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("tag_name", out var tag)) return null;
-
-            string? name = tag.GetString();
-            if (string.IsNullOrWhiteSpace(name)) return null;
-            return Version.TryParse(name.TrimStart('v', 'V'), out var parsed) ? parsed : null;
+            await using var body = await response.Content.ReadAsStreamAsync(limit.Token).ConfigureAwait(false);
+            return UpdateCheckPolicy.ParseLatestVersion(
+                await UpdateCheckPolicy.ReadCappedAsync(body, limit.Token).ConfigureAwait(false));
         }
 
         /// <summary>

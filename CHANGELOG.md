@@ -6,6 +6,58 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 
 ## [Unreleased]
 
+## [3.1.0.0] - 2026-12-25
+
+Chosen from what upstream KillerPDF changed in 1.9.8 to 2.0.1, built on TDPdf's own code.
+
+### Security and privacy
+
+- Redact Matches finds text in fonts that do not report a letter size, and names pages where it found no text or could not read some of it.
+- Redacting or editing something on a page no longer wipes other text on it when the page uses a font whose letters are small drawings, and no longer shows what text used as a cut-out hides. TDPdf now says so, and offers to redact such a page as an image. Words redacted in such a font are also cleaned from bookmarks and links.
+- The search bar shows the number of matches, and names the pages it could not fully search. The message was cleared as soon as it was written.
+- Closing a tab or the window, or moving a tab to another window, asks first when redaction marks were never applied, and says that the marked content is still in the file.
+- A signature, text box, highlight or drawing added after a redaction is saved where it was placed. On some pages it was saved much smaller, in another corner.
+- Redacting keeps the highlights, text and signatures you added elsewhere since you opened the file, and values typed into form fields. They were dropped, even when already saved. Those that touch a marked area are removed, and the question before redacting says how many.
+- Keyboard shortcuts work right after a redaction, a save or any other operation that locks the window for a moment. Sometimes they did nothing until the next click.
+- In a narrow window the tool bars no longer cover the search box.
+- In grid view the page box and page size are those of the page on screen. They could name another page.
+- When part of a marked page cannot be read, redaction names the page and stops, or offers to turn the page into an image, so a file is not saved looking redacted when it is not.
+- Adding a damaged, protected PDF from the page list no longer removes its protection.
+- Redacting part of a scanned picture inside a stamp or grouped drawing keeps the rest of the picture, and TDPdf asks before turning the page into an image. A stamp it cannot read is no longer removed without asking.
+- Search and Redact Matches find Hebrew and Arabic words however the PDF stores them, and bookmark titles are cleaned the same way.
+- Temporary copies are removed as soon as they are replaced, and the next time TDPdf starts after a crash.
+- Clearing recent files also clears the recent folders shown in open and save dialogs.
+- Another account on the same PC can no longer block an install or update for all users.
+
+### Added
+
+- Open a PDF at a page from the command line with `--page 5` or `file.pdf#page=5`.
+- Hold Shift while drawing a line to keep it level, upright or at 45 degrees.
+- Ctrl+comma opens Settings, where the Edit Paragraph question can be turned back on.
+- `--overwrite` for `--split`.
+
+### Changed
+
+- TDPdf asks tdpdf.com, instead of GitHub, whether a newer version is available. The request still carries nothing about you.
+- **Command line:** a command refuses to write over a file it is reading (exit code 2), and `--split` keeps existing files (exit code 1) unless `--overwrite` is given.
+- Pressing Enter no longer confirms a warning about deleting, discarding or overwriting something, and Esc closes TDPdf's dialogs.
+- Files made by splitting or extracting pages no longer show a digital signature from the original, which could not be valid for part of a file.
+
+### Fixed
+
+- Search highlights stay when you zoom or go to another match's page, and Enter searches again when the document has changed.
+- Ctrl+A and Ctrl+C in the search box, or another text field, act on the text in it instead of on the page.
+- Moving a converted book, a new document or a recovered file to another window no longer saves it to a temporary file: Save now asks where to keep it.
+- Merging, splitting or duplicating pages with form fields keeps every field's own value, so typing in one copy no longer changes another.
+- Merge and the command line accept damaged PDFs that TDPdf can repair, leave the original unchanged, and refuse a file when part of its content cannot be recovered, naming the pages.
+- Page labels such as iii or A-4 stay with their pages when pages are inserted, deleted, moved, merged or extracted.
+- Adding a bookmark works in PDFs whose bookmark list is empty.
+- Text copied from rotated pages, sideways labels and Hebrew or Arabic lines comes out in reading order.
+- Hebrew typed into form fields prints, flattens and shows in other viewers the right way round.
+- The last session is no longer lost if TDPdf closes while restoring it or a network drive is offline for a few days, and opening a file during a restore no longer interrupts it.
+- Printed pages contain no transparency, which some printer drivers mishandle.
+- When several two-sided copies are printed, each copy starts on a new sheet.
+
 ## [3.0.1.0] - 2026-12-23
 
 Bug-fix release. Two of these bugs could damage a PDF when it was saved, so everyone should update.
@@ -1536,7 +1588,8 @@ First release under the **TDPdf** identity, maintained by **The Doodle Project, 
 
 _Historical entries to be backfilled._
 
-[Unreleased]: https://github.com/doodlemania2/TDPdf/compare/v3.0.1.0...HEAD
+[Unreleased]: https://github.com/The-Doodle-Project/TDPdf/compare/v3.1.0.0...HEAD
+[3.1.0.0]: https://github.com/The-Doodle-Project/TDPdf/compare/v3.0.1.0...v3.1.0.0
 [3.0.1.0]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.1...v3.0.1.0
 [3.0.0.1]: https://github.com/doodlemania2/TDPdf/compare/v3.0.0.0...v3.0.0.1
 [3.0.0.0]: https://github.com/doodlemania2/TDPdf/compare/v2.3.0.0...v3.0.0.0

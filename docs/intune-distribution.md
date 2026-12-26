@@ -6,7 +6,7 @@ the install switches, where TDPdf installs, how to detect it, how updates work, 
 policy settings for telemetry and the update check.
 
 TDPdf is one signed file, `TDPdf-<version>-win-x64.exe`, from the
-[releases page](https://github.com/doodlemania2/TDPdf/releases). It is signed by
+[releases page](https://github.com/The-Doodle-Project/TDPdf/releases). It is signed by
 **The Doodle Project** through Microsoft Artifact Signing, so the signature validates on any
 Windows machine without deploying a certificate first. Check a download against the release's
 `SHA256SUMS.txt`.
@@ -70,6 +70,14 @@ process whose path the uninstaller cannot read (another account's, for a per-use
 run without elevation) counts as running.
 
 The desktop shortcut is removed only when it points into the install folder.
+
+### One install at a time
+
+Two installs or uninstalls in the same scope never run together: the second exits 1618. While one
+runs, it holds a lock file open: `%ProgramFiles%\TDPdf.install.lock` for a machine-wide install, which
+only SYSTEM and administrators can create or open, and `%LOCALAPPDATA%\TDPdf\install.lock` for a
+per-user one. Another signed-in user therefore cannot block a deployment. The hold ends with the
+process, so a crashed install does not leave the lock behind.
 
 ### Install log
 
@@ -153,9 +161,9 @@ is force-closed.
 
 ### Update check
 
-Twice a day TDPdf asks GitHub whether a newer release exists (an anonymous HTTPS GET to
-`api.github.com` for the latest release tag, with no identifier and not even the installed
-version). On an Intune-enrolled device it then starts the enrollment client's own sync task, the
+Twice a day TDPdf asks tdpdf.com whether a newer release exists (an anonymous HTTPS GET of
+`https://tdpdf.com/version.json`, with no identifier and not even the installed version).
+On an Intune-enrolled device it then starts the enrollment client's own sync task, the
 same thing Company Portal's **Sync** button does, so Intune delivers the update sooner. **It never
 downloads or installs anything itself**: on a managed device, updates stay Intune's job.
 
@@ -163,7 +171,9 @@ downloads or installs anything itself**: on a managed device, updates stay Intun
 |---|---|
 | `HKLM\SOFTWARE\Policies\TDPdf\Update` → `Enabled` (DWORD) | `0` turns the check off. Absent or any other value leaves it on. |
 
-If your egress policy blocks `api.github.com`, the check fails quietly and nothing else changes.
+For the check, allow HTTPS to `tdpdf.com`. TDPdf 3.0.1.0 and earlier ask `api.github.com` instead,
+so keep that host open while those versions are still installed. If your egress policy blocks the
+host, the check fails quietly and nothing else changes.
 
 ## What's new window
 

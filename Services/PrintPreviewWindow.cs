@@ -2003,13 +2003,17 @@ namespace TDPdf.Services
                 // dropped, so peak memory is one sheet rather than every selected page at once (the old
                 // pre-render held ~33 MB per Letter page, ~3.3 GB for 100 pages). The render runs on the
                 // print thread below, so the UI thread stays free to paint the scrim.
-                var plan = PrintSheetPlan.Sheets(indices, printLayout.NUp, printLayout.Reverse);
+                var sheets = PrintSheetPlan.Sheets(indices, printLayout.NUp, printLayout.Reverse);
+                // Two-sided copies each start on a fresh sheet of paper. The blank back this may add is
+                // not a sheet the user asked for, so neither the preview nor the count below shows it.
+                var plan = PrintSheetPlan.ForJob(sheets, copies,
+                    _duplexMode is Duplexing.TwoSidedLongEdge or Duplexing.TwoSidedShortEdge);
                 void Progress(int n, int total)
                 {
                     try
                     {
                         statusText.Dispatcher.BeginInvoke(
-                            () => statusText.Text = $"Printing sheet {n} of {total}\u2026");
+                            () => statusText.Text = $"Printing sheet {Math.Min(n, sheets.Count)} of {sheets.Count}\u2026");
                     }
                     catch { /* window closing */ }
                 }

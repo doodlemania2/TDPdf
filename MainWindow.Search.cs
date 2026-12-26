@@ -139,20 +139,38 @@ namespace TDPdf
                 {
                     Panel.SetZIndex(_searchBar, 100);
                     previewGrid.Children.Add(_searchBar);
+                    _searchBar.LayoutUpdated += (_, _) => KeepSearchBarClear();
                 }
             }
 
             _searchBar.Visibility = Visibility.Visible;
             _searchBox!.Text = "";
+            ClearSearchResults();   // a tab can come back with results whose words are no longer in the box
             if (_searchStatus != null) _searchStatus.Text = "Enter = next  Shift+Enter = prev";
             _searchBox.Focus();
             Keyboard.Focus(_searchBox);
+        }
+
+        /// <summary>
+        /// In a narrow window the tool bars at the top left reach under the search bar, and hid its box.
+        /// It then hangs below them.
+        /// </summary>
+        private void KeepSearchBarClear()
+        {
+            if (_searchBar is not { Visibility: Visibility.Visible } search || search.Parent is not Grid area) return;
+            double left = area.ActualWidth - search.Margin.Right - search.ActualWidth, top = 0;
+            foreach (var bar in new[] { _drawSettingsBar, _textSettingsBar, _shapeSettingsBar, _formSettingsBar, _redactSettingsBar })
+                if (bar is { Visibility: Visibility.Visible } && bar.Margin.Left + bar.ActualWidth > left)
+                    top = Math.Max(top, bar.ActualHeight);
+            if (Math.Abs(search.Margin.Top - top) > 0.5) search.Margin = new Thickness(0, top, 16, 0);
         }
 
         private void CloseSearchBar()
         {
             if (_searchBar is not null)
                 _searchBar.Visibility = Visibility.Collapsed;
+            _searchDebounce?.Stop();
+            CancelSearch(_ctx);   // a search still running must not jump to a match after the bar is gone
             ClearSearchHighlights();
         }
 
@@ -204,12 +222,21 @@ namespace TDPdf
             else
             {
                 _searchDebounce?.Stop();
-                ClearSearchHighlights();
-                _allSearchRects.Clear();
-                _searchResultPages.Clear();
-                _searchPageCursor = -1;
-                UpdateSearchRedactState();
+                ClearSearchResults();
             }
+        }
+
+        /// <summary>Forgets the active tab's search: its matches, their highlights and the line about them.</summary>
+        private void ClearSearchResults()
+        {
+            ClearSearchHighlights();
+            if (_searchStatus is not null) _searchStatus.Text = "";
+            _allSearchRects.Clear();
+            _searchResultPages.Clear();
+            _ctx.SearchHits = 0;
+            _ctx.SearchGaps = default;
+            _searchPageCursor = -1;
+            UpdateSearchRedactState();
         }
 
         /// <summary>Stops <paramref name="ctx"/>'s running search and invalidates any result still on its way back.</summary>
@@ -224,8 +251,14 @@ namespace TDPdf
         private void UpdateSearchRedactState()
         {
             if (_searchRedactBtn is not null)
-                _searchRedactBtn.IsEnabled = _allSearchRects.Count > 0;
+                _searchRedactBtn.IsEnabled = _allSearchRects.Count > 0 || CurrentSearchGaps().Count > 0;
         }
+
+        /// <summary>The pages the active tab's last search could not vouch for.</summary>
+        private IReadOnlyDictionary<int, TDPdf.Services.SearchGap> CurrentSearchGaps() =>
+            _ctx.SearchGaps.Pages is { } pages && _ctx.SearchGaps.File == _ctx.CurrentFile
+                ? pages
+                : new Dictionary<int, TDPdf.Services.SearchGap>();
 
         /// <summary>
         /// Searches the active tab's document on a worker thread. The extraction and matching
@@ -242,6 +275,8 @@ namespace TDPdf
             ClearSearchHighlights();
             ctx.AllSearchRects.Clear();
             ctx.SearchResultPages.Clear();
+            ctx.SearchHits = 0;
+            ctx.SearchGaps = default;
             ctx.SearchPageCursor = -1;
 
             string? file = ctx.CurrentFile;
@@ -278,7 +313,14 @@ namespace TDPdf
             // Superseded, or the document changed under it: not this tab's answer any more.
             if (token.IsCancellationRequested || ctx.SearchGeneration != generation
                 || ctx.CurrentFile != file || ctx.Doc is null)
+            {
+                // The document was edited while it was being searched: search what it is now, rather than
+                // leave "Searching..." standing.
+                if (!token.IsCancellationRequested && ctx.SearchGeneration == generation && ctx.Doc is not null
+                    && ReferenceEquals(ctx, _ctx) && _searchBar is { Visibility: Visibility.Visible })
+                    await RunSearch(query);
                 return;
+            }
 
             bool active = ReferenceEquals(ctx, _ctx);
             if (failed || outcome is null)
@@ -293,6 +335,8 @@ namespace TDPdf
 
             foreach (var kv in outcome.Rects) ctx.AllSearchRects[kv.Key] = kv.Value;
             ctx.SearchResultPages.AddRange(outcome.Pages);
+            ctx.SearchHits = outcome.Hits;
+            ctx.SearchGaps = (file, outcome.Gaps);
 
             // A background tab keeps its results; the status line and the page jump belong to the visible one.
             if (!active) return;
@@ -300,26 +344,17 @@ namespace TDPdf
             UpdateSearchRedactState();
             try
             {
-                if (_searchResultPages.Count == 0)
-                {
-                    if (_searchStatus != null) _searchStatus.Text = "No matches";
-                    return;
-                }
+                ShowSearchStatus();
+                if (_searchResultPages.Count == 0) return;
 
                 // Start from current page or the first page with results
                 int startPage = PageList.SelectedIndex;
                 _searchPageCursor = _searchResultPages.FindIndex(p => p >= startPage);
                 if (_searchPageCursor < 0) _searchPageCursor = 0;
 
-                int totalHits = outcome.Hits;
-                if (_searchStatus != null)
-                    _searchStatus.Text = totalHits == 1
-                        ? $"1 match ({_searchResultPages.Count} page)"
-                        : $"{totalHits} matches ({_searchResultPages.Count} page{(_searchResultPages.Count != 1 ? "s" : "")})";
-
                 int targetPage = _searchResultPages[_searchPageCursor];
                 if (PageList.SelectedIndex != targetPage)
-                    PageList.SelectedIndex = targetPage;  // triggers SelectionChanged -> HighlightSearchResultsOnCurrentPage
+                    PageList.SelectedIndex = targetPage;  // renders the page, and RenderAllAnnotations draws the highlights
                 else
                     HighlightSearchResultsOnCurrentPage();
             }
@@ -330,11 +365,37 @@ namespace TDPdf
             }
         }
 
+        /// <summary>True while the active tab's last search still describes the document as it is.</summary>
+        private bool SearchIsCurrent => _ctx.SearchGaps.File is { } file && file == _ctx.CurrentFile;
+
+        /// <summary>
+        /// Writes the line about the last search: the matches and the pages it could not vouch for. That is a
+        /// safety message for redaction, so nothing but a new search, or an emptied search box, may blank it.
+        /// </summary>
+        private void ShowSearchStatus()
+        {
+            if (_searchStatus is null || _ctx.SearchGaps.File is null) return;
+            _searchStatus.Text = SearchIsCurrent
+                ? TDPdf.Services.SearchCoverage.Status(_ctx.SearchHits, _searchResultPages.Count, _ctx.SearchGaps.Pages)
+                : "The document changed. Press Enter to search again";
+        }
+
+        /// <summary>
+        /// Puts the highlights back after the page's canvas was redrawn (a zoom, a page change, an edit), and
+        /// says so when the results no longer fit the document.
+        /// </summary>
+        private void RestoreSearchHighlights(int pageIndex)
+        {
+            if (_searchBar is not { Visibility: Visibility.Visible }) return;
+            ShowSearchStatus();
+            if (pageIndex == PageList.SelectedIndex) HighlightSearchResultsOnCurrentPage();
+        }
+
         private void HighlightSearchResultsOnCurrentPage()
         {
             ClearSearchHighlights();
             int curPage = PageList.SelectedIndex;
-            if (!_allSearchRects.ContainsKey(curPage)) return;
+            if (!SearchIsCurrent || !_allSearchRects.ContainsKey(curPage)) return;
             if (!_renderDims.ContainsKey(curPage)) return;
 
             var (renderW, renderH) = _renderDims[curPage];
@@ -354,6 +415,7 @@ namespace TDPdf
 
         private void SearchNextResult()
         {
+            if (SearchAgainIfChanged()) return;
             if (_searchResultPages.Count == 0) return;
             _searchPageCursor = (_searchPageCursor + 1) % _searchResultPages.Count;
             int targetPage = _searchResultPages[_searchPageCursor];
@@ -363,8 +425,17 @@ namespace TDPdf
                 HighlightSearchResultsOnCurrentPage();
         }
 
+        /// <summary>Stepping through matches of a document that has changed since would land on the wrong places: search it again instead.</summary>
+        private bool SearchAgainIfChanged()
+        {
+            if (_ctx.SearchGaps.File is null || SearchIsCurrent) return false;
+            _ = RunSearch(_searchBox?.Text ?? "");
+            return true;
+        }
+
         private void SearchPrevResult()
         {
+            if (SearchAgainIfChanged()) return;
             if (_searchResultPages.Count == 0) return;
             _searchPageCursor = (_searchPageCursor - 1 + _searchResultPages.Count) % _searchResultPages.Count;
             int targetPage = _searchResultPages[_searchPageCursor];
@@ -403,8 +474,6 @@ namespace TDPdf
                 .Where(r => r.Tag is string s && s == "SearchHighlight").ToList();
             foreach (var r in toRemove)
                 _annotationCanvas.Children.Remove(r);
-            if (_searchStatus is not null)
-                _searchStatus.Text = "";
         }
     }
 }

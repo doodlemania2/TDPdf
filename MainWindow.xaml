@@ -1394,7 +1394,7 @@
                     <MenuItem Header="…"/>
                 </MenuItem>
                 <Separator/>
-                <MenuItem Header="Se_ttings…"                                       Click="Settings_Click">
+                <MenuItem Header="Se_ttings…"       InputGestureText="Ctrl+,"       Click="Settings_Click">
                     <MenuItem.Icon><TextBlock Style="{StaticResource MenuGlyph}" Text="&#xE713;"/></MenuItem.Icon>
                 </MenuItem>
             </MenuItem>
@@ -1473,7 +1473,7 @@
                     <Button x:Name="SaveAsBtn" Content="&#xE74E;" Style="{StaticResource ToolbarButtonAccent}" Click="SaveAs_Click" ToolTip="Save As (Ctrl+Shift+S, Alt+S)" KeyboardNavigation.TabIndex="11" AutomationProperties.Name="Save as" AutomationProperties.HelpText="Save the PDF with annotations to a new file. Shortcut Ctrl+Shift+S. Access key Alt+S." AutomationProperties.AccessKey="S" AutomationProperties.LabeledBy="{Binding ElementName=SaveAsButtonLabel}"/>
                     <Button Content="&#xE8B9;" Style="{StaticResource ToolbarButton}" Click="SaveFlattened_Click" ToolTip="Save Flattened PDF (Alt+F)" KeyboardNavigation.TabIndex="12" AutomationProperties.Name="Save flattened PDF" AutomationProperties.HelpText="Rasterize all pages and save a fully uneditable PDF. Access key Alt+F." AutomationProperties.AccessKey="F" AutomationProperties.LabeledBy="{Binding ElementName=SaveFlattenedButtonLabel}"/>
                     <Button Content="&#xE749;" Style="{StaticResource ToolbarButton}" Click="Print_Click" ToolTip="Print (Ctrl+P, Alt+P)" KeyboardNavigation.TabIndex="13" AutomationProperties.Name="Print" AutomationProperties.HelpText="Print the current PDF. Shortcut Ctrl+P. Access key Alt+P." AutomationProperties.AccessKey="P" AutomationProperties.LabeledBy="{Binding ElementName=PrintButtonLabel}"/>
-                    <Button Content="&#xE713;" Style="{StaticResource ToolbarButton}" Click="Settings_Click" ToolTip="Settings" KeyboardNavigation.TabIndex="27" AutomationProperties.Name="Settings" AutomationProperties.HelpText="Open theme and window frame settings." AutomationProperties.LabeledBy="{Binding ElementName=SettingsButtonLabel}"/>
+                    <Button Content="&#xE713;" Style="{StaticResource ToolbarButton}" Click="Settings_Click" ToolTip="Settings (Ctrl+,)" KeyboardNavigation.TabIndex="27" AutomationProperties.Name="Settings" AutomationProperties.HelpText="Open theme and window frame settings. Shortcut Ctrl+comma." AutomationProperties.LabeledBy="{Binding ElementName=SettingsButtonLabel}"/>
                 <!-- Wider gap than the Rectangle dividers within each group, so the two groups still
                      read as visually distinct when everything fits on one line. -->
                 <Rectangle Width="1" Fill="{DynamicResource BorderDim}" Margin="10,6"/>
@@ -2073,7 +2073,8 @@
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+N"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="New blank document"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+S"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Save"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+Shift+S"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Save As"/></Grid>
-                            <Grid Margin="0,0,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+P"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Print"/></Grid>
+                            <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+P"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Print"/></Grid>
+                            <Grid Margin="0,0,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Ctrl+,"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Settings"/></Grid>
 
                             <TextBlock Text="NAVIGATION" Foreground="{DynamicResource AccentGreen}"
                                        FontFamily="Consolas" FontSize="10" FontWeight="SemiBold" Margin="0,12,0,4"/>
@@ -2129,6 +2130,7 @@
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="6 / K"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Strikethrough"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="7 / U"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Underline"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="8 / S"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Shape"/></Grid>
+                            <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="Shift (drawing a line)"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Keep the line at 45° steps"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="9 / D"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Draw"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="0 / E"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Eraser"/></Grid>
                             <Grid Margin="0,0,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Style="{StaticResource KsKeys}" Text="G"/><TextBlock Grid.Column="1" Style="{StaticResource KsDesc}" Text="Signature Picture"/></Grid>

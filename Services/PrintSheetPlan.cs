@@ -28,6 +28,24 @@ namespace TDPdf.Services
             return sheets;
         }
 
+        /// <summary>
+        /// Whether a job needs one blank side at its end so that every copy starts on a fresh sheet of
+        /// paper: more than one copy, printed two-sided, with an odd number of sides. The copies are one
+        /// number in the print ticket, so without the blank a driver may run them together and put page 1
+        /// of the second copy on the back of the last page of the first.
+        /// </summary>
+        /// <param name="sides">Printed sides in one copy, after several pages have been put on one side.</param>
+        public static bool NeedsBlankBack(int sides, int copies, bool twoSided) =>
+            twoSided && copies > 1 && sides % 2 == 1;
+
+        /// <summary>
+        /// The sides to send for one copy: <paramref name="sides"/> as they are, with an empty one added
+        /// at the end when <see cref="NeedsBlankBack"/>. The end is right for reverse order too, because
+        /// it keeps the same pages back to back as a single copy has.
+        /// </summary>
+        public static List<List<int>> ForJob(List<List<int>> sides, int copies, bool twoSided) =>
+            NeedsBlankBack(sides.Count, copies, twoSided) ? [.. sides, []] : sides;
+
         // Scale modes of the 1-up Scale combo. Values are the combo indices.
         public const int ScaleFit = 0, ScaleActual = 1, ScaleShrink = 2, ScaleCustom = 3;
 

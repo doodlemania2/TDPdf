@@ -1,0 +1,67 @@
+name: public release
+
+# Runs ON GITHUB, in the public mirror The-Doodle-Project/TDPdf (Forgejo ignores this folder because
+# .forgejo/workflows exists). It publishes the public release for a mirrored tag from the files the
+# Forgejo release job put in blob storage, with GitHub's own token. No secrets, no third-party
+# actions, not even actions/checkout. The work is build/ci/public_release.py, fetched from the tag
+# being released, and only after that commit is shown to be on main.
+#
+# Start it by hand (on main) with a tag to redo one. It never changes a published release.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v3.1.0.0"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: public-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'The-Doodle-Project/TDPdf'
+    runs-on: ubuntu-24.04  # its osslsigncode is the one the report parser was tested with
+    timeout-minutes: 230
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check the tag and fetch its script
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){3}$ ]] || { echo "::error::Not a release tag (want vN.N.N.N)"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this on main"; exit 1
+          fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not resolve $TAG"; exit 1; }
+          # The mirror may deliver the tag a moment before main.
+          for attempt in 1 2 3 4 5 6; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq .status)"
+            case "$status" in behind|identical) break ;; esac
+            [ "$attempt" -lt 6 ] || { echo "::error::$TAG ($sha) is not on main"; exit 1; }
+            sleep 60
+          done
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GITHUB_REPOSITORY/contents/build/ci/public_release.py?ref=$sha" > "$RUNNER_TEMP/public_release.py"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Install osslsigncode
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osslsigncode
+
+      - name: Verify and publish
+        run: |
+          set -euo pipefail
+          python3 -I "$RUNNER_TEMP/public_release.py" --self-test
+          mkdir "$RUNNER_TEMP/files"
+          python3 -I "$RUNNER_TEMP/public_release.py" --tag "$TAG" --sha "$SHA" --work "$RUNNER_TEMP/files"

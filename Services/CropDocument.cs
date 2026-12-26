@@ -13,7 +13,7 @@ namespace TDPdf.Services
     {
         /// <summary>
         /// Crops <paramref name="pageIndex"/> to <paramref name="crop"/> (PDF user space, lower-left
-        /// origin) in a copy beside the source and returns the copy's path. With
+        /// origin) in a working copy in %TEMP% and returns the copy's path. With
         /// <paramref name="applyToAllPages"/> every other page gets the same MARGINS from the edges
         /// of its own visible box as displayed (see <see cref="CropMargins"/>), so pages of another
         /// size, box origin or /Rotate are not cropped in the wrong place.
@@ -48,8 +48,10 @@ namespace TDPdf.Services
                 SetCropBox(doc.Pages[pageIndex], crop);
             }
 
-            string outputPath = CreateOutputPath(pdfDocPath);
-            doc.Save(outputPath);
+            // Never beside the source: that is the user's own folder, and nothing cleaned up there.
+            string outputPath = TempFilePolicy.NewPath("crop");
+            try { doc.Save(outputPath); }
+            catch { TempFilePolicy.TryDelete(outputPath); throw; }
             return outputPath;
         }
 
@@ -74,14 +76,6 @@ namespace TDPdf.Services
                 throw new InvalidOperationException("Crop rectangle is outside the page bounds.");
 
             page.CropBox = new PdfRectangle(new XPoint(left, bottom), new XPoint(right, top));
-        }
-
-        private static string CreateOutputPath(string sourcePath)
-        {
-            string? directory = Path.GetDirectoryName(sourcePath);
-            if (string.IsNullOrEmpty(directory)) directory = AppDomain.CurrentDomain.BaseDirectory;
-            string name = Path.GetFileNameWithoutExtension(sourcePath);
-            return Path.Combine(directory, $"{name}.crop-{Guid.NewGuid():N}.pdf");
         }
     }
 }

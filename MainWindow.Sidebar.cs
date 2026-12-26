@@ -629,13 +629,14 @@ namespace TDPdf
             // it was switched away from, so there is nothing to capture; activating it would only
             // tear down the tab the user is working in, and strand them on this one on Cancel.
             // The prompt names the file because the document it is about may not be on screen.
-            if (ctx.Doc is not null && ctx.IsDirty)
+            // Redaction marks count too: they are not unsaved changes, but whoever drew them may think the
+            // content is already gone.
+            string name = string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName;
+            if (ctx.Doc is not null && UnappliedMarks.ClosingTab(name, ctx.IsDirty, ctx.RedactionMarkCount) is { } closing)
             {
-                string name = string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName;
-                var res = TdpDialog.ShowYesNo(this,
-                    $"\"{name}\" has unsaved changes.",
-                    "Close Without Saving", "Cancel",
-                    "TDPdf", MessageBoxImage.Warning);
+                var res = TdpDialog.ShowYesNo(this, closing.Text,
+                    closing.Accept, "Cancel",
+                    "TDPdf", MessageBoxImage.Warning, defaultToCancel: true);
                 if (res != MessageBoxResult.Yes) return;
                 if (!_tabs.Contains(ctx)) return;   // the modal pumped messages; it may be gone
             }
@@ -915,6 +916,12 @@ namespace TDPdf
                         catch { bitmaps = new BitmapSource?[batch.Count]; }   // unreadable now: placeholders, retried on re-show
                     }
                     if (token.IsCancellationRequested) break;
+                    if (bitmaps.Any(b => b is null) && ctx.CurrentFile is { } now && now != path)
+                    {
+                        // A save replaced the working copy, and deleted the old one, before it was read here.
+                        foreach (var it in batch) session.Pending.Add(it);
+                        continue;
+                    }
 
                     for (int i = 0; i < batch.Count; i++)
                     {
@@ -1167,8 +1174,13 @@ namespace TDPdf
                 // carries one encrypted or truncated file and the rest are still worth appending.
                 try
                 {
+                    int first = doc.PageCount;
                     if (IsPdfPath(f)) AppendPdfFileToDoc(doc, f);
-                    else              AddImagePagesFromFile(doc, f);
+                    else
+                    {
+                        AddImagePagesFromFile(doc, f);
+                        TDPdf.Services.PdfPageLabels.Append(doc, first, null);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1208,7 +1220,8 @@ namespace TDPdf
 
         /// <summary>
         /// #203: offers to repair a dropped PDF that PdfSharpCore could not read, and appends the
-        /// repaired copy on success. The original file is never written to.
+        /// repaired copy on success. The original file is never written to. A protected file, or one whose
+        /// protection cannot be told, is not repaired: the copy would have none.
         /// </summary>
         /// <remarks>
         /// Only the lossless strategy is offered here, deliberately narrower than upstream's three.
@@ -1222,6 +1235,13 @@ namespace TDPdf
         private async Task TryAppendRepairedPdfAsync(PdfDocument doc, string path)
         {
             string name = System.IO.Path.GetFileName(path);
+            void SayProtected() => TdpDialog.Show(this,
+                $"\"{name}\" could not be appended.\n\n" +
+                "It is password protected or restricted, or TDPdf could not tell. " +
+                "Its pages would lose that protection here. The original file is not changed.",
+                "TDPdf", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (await Task.Run(() => TDPdf.Services.PdfEncryptionScan.SourceMayBeProtected(path))) { SayProtected(); return; }
+
             var ask = TdpDialog.Show(this,
                 $"\"{name}\" has a damaged structure and could not be appended.\n\n" +
                 "Attempt a repair? A repaired copy is used, and the original file is not changed.\n\n" +
@@ -1233,8 +1253,15 @@ namespace TDPdf
             SetBusy(true, $"Repairing {name}...");
             try
             {
-                bool repaired = await Task.Run(
-                    () => TDPdf.Services.PdfiumInterop.TryPdfiumRepair(path, fixedPath));
+                var outcome = await Task.Run(() => TDPdf.Services.PdfSourceRepair.RepairCopy(path, fixedPath));
+                if (outcome == TDPdf.Services.PdfSourceRepair.RepairOutcome.Protected) { SayProtected(); return; }   // changed since the check above
+                bool repaired = outcome == TDPdf.Services.PdfSourceRepair.RepairOutcome.Repaired;
+                if (repaired && await Task.Run(() => TDPdf.Services.PdfRepairLoss.Find(path, fixedPath)) is { } lost)
+                {
+                    TdpDialog.Show(this, $"\"{name}\": {new TDPdf.Services.PdfContentLostException(lost).Message}", "TDPdf",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
                 if (repaired)
                 {
                     try
@@ -1324,6 +1351,7 @@ namespace TDPdf
             // Persists, reloads, repaints and marks the document dirty. A reorder moves pages but
             // changes no page's geometry, so the annotations — renumbered with their pages — are
             // still valid where they are drawn, and are kept.
+            TDPdf.Services.PdfPageLabels.ApplyMap(doc, map);
             ApplyPageIndexMap(map);
             SaveTempAndReload(keepAnnotations: true);
 

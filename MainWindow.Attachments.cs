@@ -155,7 +155,7 @@ namespace TDPdf
                 : $"{risky.Count} of these files are programs or scripts (for example \"{AttachmentNames.Sanitise(risky[0].Name).Name}\").";
             return TdpDialog.ShowYesNo(owner,
                 what + "\n\nTDPdf will only save it, never run it, and Windows will treat it as a download from the internet. Only open it if you trust where this PDF came from.",
-                "Save anyway", "Cancel", "Attachments", MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                "Save anyway", "Cancel", "Attachments", MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes;
         }
 
         private void SaveOneAttachment(Window owner, AttachmentEntry entry)

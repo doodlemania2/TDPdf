@@ -319,7 +319,7 @@ namespace TDPdf
                 string msg = targets.Count == 1
                     ? $"Delete this bookmark and its {total - 1} child bookmark(s)?"
                     : $"Delete {total} bookmarks?";
-                var r = TdpDialog.Show(this, msg, "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                var r = TdpDialog.Show(this, msg, "TDPdf", MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true);
                 if (r != MessageBoxResult.Yes) return;
             }
             PushDocUndo();   // one Ctrl+Z restores the whole set
@@ -381,7 +381,7 @@ namespace TDPdf
             if (!_doc.Internals.Catalog.Elements.ContainsKey("/Outlines")) return;   // nothing to do, and never plant one
             if (_doc.Outlines.Count == 0) return;
             var r = TdpDialog.Show(this, "Delete all bookmarks in this document?", "TDPdf",
-                                   MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                                   MessageBoxButton.YesNo, MessageBoxImage.Warning, defaultToCancel: true);
             if (r != MessageBoxResult.Yes) return;
             PushDocUndo();
             while (_doc.Outlines.Count > 0)

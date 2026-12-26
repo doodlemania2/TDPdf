@@ -1,0 +1,40 @@
+name: public release alarm
+
+# The public release on GitHub is made by GitHub itself (.github/workflows/public-release.yml) from
+# the mirrored tag, so nothing here would see it fail. Once an hour this looks at the newest Forgejo
+# release and, four hours after it was published, asks GitHub without a token whether it is there.
+# Missing: one ntfy alarm, remembered as a hidden line in the release's text. A rate limit or an
+# outage counts as unknown. It never waits and blocks nothing.
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-release-alarm
+  cancel-in-progress: false
+
+jobs:
+  look:
+    runs-on: tdp-linux
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      FORGEJO_SERVER: ${{ github.server_url }}
+      FORGEJO_REPO: ${{ github.repository }}
+      FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_WRITE || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build/ci
+
+      # The script posts the alarm itself and marks the release only when ntfy took it.
+      - name: Look for the public release
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+        run: python3 -I build/ci/forgejo_release.py alarm

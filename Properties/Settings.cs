@@ -384,6 +384,16 @@ namespace TDPdf.Properties
             set => this[nameof(SessionViewStates)] = value;
         }
 
+        // Drives and shares the session's files are on that did not answer at the last launches, with
+        // the days that happened on (Services/SessionState.CountMisses). Empty when all of them answered.
+        [UserScopedSetting]
+        [DefaultSettingValue("")]
+        public string SessionMisses
+        {
+            get => (string)this[nameof(SessionMisses)];
+            set => this[nameof(SessionMisses)] = value;
+        }
+
         // Which face of the keyboard-shortcuts overlay to show: "list" (the static two-column
         // reference, default) or "keyboard" (the rendered visual keyboard). Remembered across
         // sessions so the overlay reopens in the view the user last chose.

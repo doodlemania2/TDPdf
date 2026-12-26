@@ -255,6 +255,7 @@ namespace TDPdf
             var (win, rootStack, closeWinBtn) = TdpDialog.CreateShellWithClose(this,
                 editing is null ? "Create Signature" : "Edit Signature", 460);
             closeWinBtn.Click += (_, _2) => win.Close();
+            closeWinBtn.IsCancel = true;
 
             var contentArea = new StackPanel();
 
@@ -624,6 +625,7 @@ namespace TDPdf
         {
             var (win, rootStack, closeBtn) = TdpDialog.CreateShellWithClose(this, "Export Signature Picture", 380);
             closeBtn.Click += (_, _2) => win.Close();
+            closeBtn.IsCancel = true;
             SavedSignature? chosen = null;
             var list = new StackPanel { Margin = new Thickness(12) };
             list.Children.Add(EditorLabel("Choose the signature to export as a PNG.", new Thickness(0, 0, 0, 6)));

@@ -108,6 +108,11 @@ namespace TDPdf
                 // A click anywhere outside a form field lets go of the one being typed in.
                 ReleaseFormFocus();
             }
+            else if (Keyboard.FocusedElement is TextBox box && (box == _searchBox || box == _pageJumpBox))
+            {
+                // The search and page boxes let go too, so that Ctrl+A and Ctrl+C mean the page again.
+                ReleaseFormFocus();
+            }
             // If a middle-mouse pan started before WPF routed the left-button event, swallow it.
             if (_isPanning) { e.Handled = true; return; }
             // Don't intercept clicks on an active text editing box
@@ -704,9 +709,9 @@ namespace TDPdf
                     poly.Points.Add(pos);
                     break;
 
-                case EditTool.Shape when _activePreview is Line lnPrev:
-                    lnPrev.X2 = pos.X;
-                    lnPrev.Y2 = pos.Y;
+                case EditTool.Shape when _activePreview is Line:
+                    _linePointer = pos;
+                    UpdateLinePreview();
                     break;
 
                 case EditTool.Shape when _activePreview is FrameworkElement shapePrev:
@@ -910,11 +915,13 @@ namespace TDPdf
                 _doc = null;
 
                 string croppedPath = await Task.Run(() => CropService.Apply(sourcePath, pageIdx, cropRect, applyToAll), cancellationToken);
+                _ctx.TempFiles.Track(croppedPath);
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = await OpenFileCoreAsync(croppedPath, null, cancellationToken);
                 // Same document, reloaded from the crop working file — keep the tab's name, save
                 // target, untitled/protected state and recents entry pointing at the user's file.
                 await FinishOpenFileAsync(result, cancellationToken, internalReload: true);
+                RetireWorkingCopy(sourcePath);
                 if (selectedIdx >= 0 && selectedIdx < PageList.Items.Count)
                     PageList.SelectedIndex = selectedIdx;
                 else if (PageList.Items.Count > 0)

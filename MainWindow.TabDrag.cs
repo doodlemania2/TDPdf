@@ -78,10 +78,25 @@ namespace TDPdf
             ResolveShapePolygon(commit: true);
             if (!ReferenceEquals(_ctx, ctx)) ActivateContext(ctx);
 
+            // Every caller lets go of this tab afterwards, and its redaction marks with it.
+            bool MarksMayGo() => ctx.RedactionMarkCount == 0
+                || TdpDialog.ShowYesNo(this,
+                    UnappliedMarks.MovingTab(string.IsNullOrEmpty(ctx.DisplayName) ? "Untitled.pdf" : ctx.DisplayName, ctx.RedactionMarkCount),
+                    "Move Without Redacting", "Cancel",
+                    "Unapplied Redactions", MessageBoxImage.Warning, defaultToCancel: true) == MessageBoxResult.Yes;
+
             if (!ctx.IsDirty)
             {
-                string? clean = ctx.OriginalPath ?? ctx.CurrentFile;
-                if (clean is not null && File.Exists(clean)) return clean;
+                string? clean = WindowHandover.SourcePath(ctx.OriginalPath, ctx.CurrentFile);
+                if (clean is not null && File.Exists(clean))
+                {
+                    if (!MarksMayGo())
+                    {
+                        Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
+                        return null;
+                    }
+                    return HandOverPath(ctx, clean);
+                }
             }
             if (ctx.OriginalPath is null)
             {
@@ -98,7 +113,7 @@ namespace TDPdf
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
                 return null;
             }
-            if (!ConfirmSaveWithPendingRedactions() || !ConfirmSaveOverDigitalSignature(inPlace: true))
+            if (!MarksMayGo() || !ConfirmSaveOverDigitalSignature(inPlace: true))
             {
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "Declined" });
                 return null;
@@ -110,7 +125,29 @@ namespace TDPdf
                 Telemetry.TrackEvent("TabDrag.Blocked", new Dictionary<string, string> { ["Reason"] = "SaveFailed" });
                 return null;
             }
-            return ctx.OriginalPath;
+            return ctx.OriginalPath is { } saved ? HandOverPath(ctx, saved) : null;
+        }
+
+        /// <summary>
+        /// The path to give another window for <paramref name="path"/>. The user's own file is given as it
+        /// is. A working file (a converted book, a new document, one taken out of a .zip) is copied under a name that is not tied
+        /// to this process, because the other window goes on using it after this one has closed. This tab
+        /// owns the copy until it is removed with <c>keepFile</c>, so a failed move leaves nothing behind.
+        /// </summary>
+        private string? HandOverPath(DocumentContext ctx, string path)
+        {
+            if (!WindowHandover.IsWorkingPath(path)) return path;
+            try
+            {
+                string copy = TempFilePolicy.CopyForAnotherWindow(path);
+                ctx.TempFiles.Track(copy);
+                return copy;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                SetStatus($"Could not move \"{ctx.DisplayName}\" to another window: {ex.Message}");
+                return null;
+            }
         }
 
         private async Task TransferTabToWindowAsync(DocumentContext ctx, int destPid)
@@ -124,7 +161,7 @@ namespace TDPdf
             string displayName = ctx.DisplayName;
             var (ok, err) = await Task.Run(() =>
             {
-                bool success = WindowTransferServer.TryImport(destPid, path!, out string? error);
+                bool success = WindowTransferServer.TryImport(destPid, path!, displayName, out string? error);
                 return (success, error);
             });
             if (ok)
@@ -158,6 +195,7 @@ namespace TDPdf
                 // stays read-only when its tab is torn off.
                 WindowPlacementMath.Box? tearOffBounds = TearOffBoundsArg() is { } boundsArg && WindowPlacementMath.TryParseBoundsArg(new[] { boundsArg }, out var parsed) ? parsed : null;
                 foreach (var a in WindowLaunch.BuildArgs(path!, ReadOnlyGate.ProcessIsReadOnly, tearOffBounds)) psi.ArgumentList.Add(a);
+                if (WindowHandover.NameArgument(path!, displayName) is { } nameArg) psi.ArgumentList.Add(nameArg);
                 Process.Start(psi);
                 SetStatus($"Opened \"{displayName}\" in a new window.");
                 RemoveTabSilently(ctx, keepFile: path);
@@ -176,7 +214,7 @@ namespace TDPdf
         /// i.e. another TDPdf window's drag landed on us. Runs on the UI thread (dispatched there by
         /// the server); the pipe thread blocks on the returned Task so it only replies OK once the
         /// tab genuinely exists here.</summary>
-        private async Task<bool> ImportTabFromAnotherWindowAsync(string path)
+        private async Task<bool> ImportTabFromAnotherWindowAsync(string path, string? name)
         {
             using var op = Telemetry.StartOperation("TabDrag.Import");
             if (ReadOnlyGate.ProcessIsReadOnly)
@@ -194,8 +232,11 @@ namespace TDPdf
             {
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 Activate();
+                var before = _tabs.Select(t => t.Doc).OfType<object>().ToHashSet();
+                // A TDPdf up to 3.0.1.0 hands over its working file itself, with no name.
+                if (WindowHandover.IsWorkingPath(path)) _handedNames[path] = name ?? "Untitled.pdf";
                 await OpenInTabAsync(path);
-                bool ok = _ctx.Doc is not null;
+                bool ok = WindowHandover.OpenedNewDocument(before, _tabs.Select(t => ((object?)t.Doc, t.OpenedFrom)), path);
                 if (!ok) op.Fail();
                 return ok;
             }
@@ -205,7 +246,20 @@ namespace TDPdf
                 op.Fail(ex);
                 return false;
             }
+            finally { _handedNames.Remove(path); }
         }
+
+        /// <summary>Names sent with documents being imported right now, by path.</summary>
+        private readonly Dictionary<string, string> _handedNames = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The name to show for a file another window handed over, by the pipe or on this process's command
+        /// line. "Untitled.pdf" when it came without one (an older TDPdf).
+        /// </summary>
+        private string HandedName(string path) =>
+            _handedNames.TryGetValue(path, out var name)
+                ? name
+                : WindowHandover.NameFromArgs(Environment.GetCommandLineArgs(), path) ?? "Untitled.pdf";
 
         private void CancelDocumentWork(bool cancelWindowOperation)
         {
@@ -314,11 +368,10 @@ namespace TDPdf
         /// per file, often while the first is still loading, and starting an open cancels the one in
         /// progress, so they go one at a time and only after the startup file has finished.
         /// </summary>
-        private readonly Queue<string?> _pendingExternalPaths = new();
-        private bool _startupOpenDone;
-        private bool _openingForwarded;
+        private ForwardedOpenQueue Forwarded => _forwarded ??= new ForwardedOpenQueue(OpenForwardedPathAsync);
+        private ForwardedOpenQueue? _forwarded;
 
-        public void OpenPathFromAnotherInstance(string? path)
+        public void OpenPathFromAnotherInstance(string? path, int? page = null)
         {
             // Upstream v1.7.4 (#202): the second launch forwards off the named-pipe thread and
             // marshals here, but WPF sets Application.Current.MainWindow from the Window
@@ -327,7 +380,7 @@ namespace TDPdf
             // it rather than dereferencing null and losing the file the user double-clicked.
             if (!_uiReady)
             {
-                _pendingExternalPaths.Enqueue(path);
+                Forwarded.Add(path, page);
                 return;
             }
 
@@ -335,7 +388,7 @@ namespace TDPdf
             {
                 // A read-only view is never where a document someone just double-clicked should land.
                 // Give it its own editable window instead.
-                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) StartSeparateWindow(path, readOnly: false, bounds: null);
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) StartSeparateWindow(path, readOnly: false, bounds: null, page);
                 return;
             }
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -345,22 +398,8 @@ namespace TDPdf
             Focus();
             if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
             {
-                _pendingExternalPaths.Enqueue(path);
-                _ = OpenPendingPathsAsync();
+                Forwarded.Add(path, page);
             }
-        }
-
-        private async Task OpenPendingPathsAsync()
-        {
-            if (!_startupOpenDone || _openingForwarded) return;
-            _openingForwarded = true;
-            try
-            {
-                while (_pendingExternalPaths.TryDequeue(out var path))
-                    if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
-                        await OpenForwardedPathAsync(path);
-            }
-            finally { _openingForwarded = false; }
         }
 
         /// <summary>
@@ -368,11 +407,12 @@ namespace TDPdf
         /// otherwise vanish with the discarded task and the user's double-click would do nothing
         /// with no word why; it is caught, recorded and shown instead.
         /// </summary>
-        private async Task OpenForwardedPathAsync(string path)
+        private async Task OpenForwardedPathAsync(string? path, int? page)
         {
+            if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) return;
             try
             {
-                await OpenRequestedPathAsync(path);
+                await OpenRequestedPathAsync(path, page);
             }
             catch (Exception ex)
             {
@@ -386,15 +426,14 @@ namespace TDPdf
         /// <summary>Replays whatever arrived during startup. A no-op in the normal case.</summary>
         private void FlushPendingExternalOpen()
         {
-            _startupOpenDone = true;
-            if (_pendingExternalPaths.Count == 0) return;
-            if (ReadOnlyGate.ProcessIsReadOnly)
+            if (Forwarded.Count > 0)
             {
-                while (_pendingExternalPaths.TryDequeue(out var path)) OpenPathFromAnotherInstance(path);
-                return;
+                if (ReadOnlyGate.ProcessIsReadOnly)
+                    foreach (var (path, page) in Forwarded.TakeAll()) OpenPathFromAnotherInstance(path, page);
+                else
+                    OpenPathFromAnotherInstance(null);   // brings the window forward
             }
-            OpenPathFromAnotherInstance(null);   // brings the window forward
-            _ = OpenPendingPathsAsync();
+            Forwarded.Start();
         }
     }
 }

@@ -20,12 +20,13 @@ name: Screenshots
 #     `screenshots/**` branch. Never `pull_request` or `pull_request_target`.
 #   - Every job on a tdp-windows* label runs only when the repository owner started it
 #     (github.actor).
-#   - The Azure sign-in is not used here, so no credential reaches the machines.
+#   - The releases are private on Forgejo. A Linux job (`fetch`) downloads and checks the exe and
+#     hands it on as an artifact, so no token and no Azure sign-in reaches the Windows machines.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to capture (for example v2.2.1.0). Empty captures the latest release.
+        description: Release tag to capture (for example v2.2.1.0). Empty captures the highest published version.
         required: false
         default: ''
       runner:
@@ -52,8 +53,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The release exe, from Forgejo, checked against the release's SHA256SUMS.txt. release.yml passes
+  # the tag it just published; anything else (a screenshots/** push, an empty input) takes the
+  # highest published version.
+  fetch:
+    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin') && github.event.inputs.source != 'true'
+    runs-on: tdp-linux
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: build/ci
+      - name: Download and verify the release
+        env:
+          FORGEJO_SERVER: ${{ github.server_url }}
+          FORGEJO_REPO: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.TDPDF_RELEASES_READ || secrets.RELEASE_DISPATCH_TOKEN || github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 -I build/ci/forgejo_release.py download --tag "$TAG" --dest dl
+          mkdir release
+          cp dl/TDPdf-*-win-x64.exe release/TDPdf.exe
+          exe="$(ls dl/TDPdf-*-win-x64.exe)"
+          sum="$(sha256sum release/TDPdf.exe | cut -d' ' -f1)"
+          grep -qi "^$sum  $(basename "$exe")\$" dl/SHA256SUMS.txt
+          printf '%s\n' "$sum" > release/TDPdf.exe.sha256
+      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        with:
+          name: release-exe
+          path: release
+          retention-days: 1
+
   capture:
-    if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin')
+    needs: [fetch]
+    if: always() && (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin') && (needs.fetch.result == 'success' || github.event.inputs.source == 'true')
     # A source build is unsigned and runs on the same desktop-session runner (the build label is a
     # session-0 service with no desktop, so it cannot draw a window).
     runs-on: ${{ github.event.inputs.runner || vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
@@ -90,42 +125,25 @@ jobs:
             throw "The primary screen is $($b.Width)x$($b.Height), not 1920x1080. Is the capture user signed in at the console, and is the display set to 1920x1080 at 100% scaling?"
           }
 
-      # The tag picks which signed release to download. release.yml passes the tag it just
-      # published; anything else (a screenshots/** push, an empty input) captures the latest release.
-      - name: Pick the release
+      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
         if: ${{ github.event.inputs.source != 'true' }}
-        id: tag
-        shell: pwsh
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          GH_RELEASES_READ: ${{ secrets.GH_RELEASES_READ }}
-        run: |
-          $pattern = '^v\d+\.\d+\.\d+\.\d+$'
-          $tag = $env:INPUT_TAG
-          if (-not $tag) {
-            # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
-            $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
-            if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
-            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
-          }
-          if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "Capturing $tag"
+        with:
+          name: release-exe
+          path: ${{ runner.temp }}/release
 
-      - name: Download release exe
+      - name: Check the release exe
         if: ${{ github.event.inputs.source != 'true' }}
         shell: pwsh
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          $u = "https://tdpdfreleases.blob.core.windows.net/releases/$env:TAG/TDPdf-$env:TAG-win-x64.exe"
-          Invoke-WebRequest $u -OutFile "$env:RUNNER_TEMP\TDPdf.exe"
-          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\TDPdf.exe"
+          $exe = "$env:RUNNER_TEMP\release\TDPdf.exe"
+          $want = (Get-Content "$exe.sha256" -Raw).Trim()
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $want) { throw 'The exe is not the one that was downloaded.' }
+          $sig = Get-AuthenticodeSignature $exe
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=The Doodle Project*') {
             throw "Unexpected signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
           }
           $sig.SignerCertificate.Subject
-          "TDPDF_EXE=$env:RUNNER_TEMP\TDPdf.exe" >> $env:GITHUB_ENV
+          "TDPDF_EXE=$exe" >> $env:GITHUB_ENV
 
       # An unsigned build of the dispatched branch, only on an owner's workflow_dispatch.
       - name: Build from source
@@ -169,6 +187,7 @@ jobs:
   # install prompt may result here; whether a clean first-run/Reinstall shot is possible needs a
   # decision from K3s.
   install-clean:
+    needs: [fetch]
     if: (github.actor == github.repository_owner || github.actor == 'tdpdf-release-dispatch-bot' || github.actor == 'akadmin') && github.event.inputs.source != 'true'
     runs-on: ${{ vars.CAPTURE_RUNNER || 'tdp-windows-capture' }}
     timeout-minutes: 15
@@ -183,32 +202,18 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 
-      - name: Pick the release
-        id: tag
-        shell: pwsh
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          GH_RELEASES_READ: ${{ secrets.GH_RELEASES_READ }}
-        run: |
-          $pattern = '^v\d+\.\d+\.\d+\.\d+$'
-          $tag = $env:INPUT_TAG
-          if (-not $tag) {
-            # Releases live on the public GitHub repo; the optional token only lifts the shared-IP rate limit.
-            $h = @{ 'User-Agent' = 'tdpdf-screenshots' }
-            if ($env:GH_RELEASES_READ) { $h.Authorization = "Bearer $env:GH_RELEASES_READ" }
-            $tag = (Invoke-RestMethod -Headers $h 'https://api.github.com/repos/doodlemania2/TDPdf/releases/latest').tag_name
-          }
-          if ($tag -notmatch $pattern) { throw "Not a release tag: '$tag'" }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
+        with:
+          name: release-exe
+          path: ${{ runner.temp }}/release
 
-      - name: Download release exe
+      - name: Check the release exe
         shell: pwsh
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          $u = "https://tdpdfreleases.blob.core.windows.net/releases/$env:TAG/TDPdf-$env:TAG-win-x64.exe"
-          Invoke-WebRequest $u -OutFile "$env:RUNNER_TEMP\TDPdf.exe"
-          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\TDPdf.exe"
+          $exe = "$env:RUNNER_TEMP\release\TDPdf.exe"
+          $want = (Get-Content "$exe.sha256" -Raw).Trim()
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $want) { throw 'The exe is not the one that was downloaded.' }
+          $sig = Get-AuthenticodeSignature $exe
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=The Doodle Project*') {
             throw "Unexpected signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
           }
@@ -217,7 +222,7 @@ jobs:
       - name: Capture the install prompts
         shell: pwsh
         run: |
-          ./build/screenshots/capture.ps1 -Exe "$env:RUNNER_TEMP\TDPdf.exe" `
+          ./build/screenshots/capture.ps1 -Exe "$env:RUNNER_TEMP\release\TDPdf.exe" `
             -Demo "$PWD\build\screenshots\demo" -Out "$env:RUNNER_TEMP\shots" `
             -DebugOut "$env:RUNNER_TEMP\shots-debug" -Shots install
 

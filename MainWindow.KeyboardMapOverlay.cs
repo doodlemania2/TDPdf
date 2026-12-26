@@ -91,6 +91,7 @@ namespace TDPdf
                 ["O"] = ("File", "Open"),           ["S"] = ("File", "Save"),
                 ["W"] = ("File", "Close file"),     ["N"] = ("File", "New document"),
                 ["P"] = ("File", "Print"),
+                ["Comma"] = ("File", "Settings"),
                 ["F"] = ("Search", "Find"),         ["A"] = ("Search", "Select all text"),
                 ["Z"] = ("Edit", "Undo"),           ["Y"] = ("Edit", "Redo"),
                 ["C"] = ("Edit", "Copy marks or text"),
@@ -124,6 +125,8 @@ namespace TDPdf
             },
             [KbLayer.Shift] = new()
             {
+                ["Shift"] = ("Tools", "Line: hold for 45° steps"),
+                ["RShift"] = ("Tools", "Line: hold for 45° steps"),
                 ["F10"] = ("Edit", "Context menu"),
                 ["F4"] = ("File", "Show file size"),
                 ["Enter"] = ("Search", "Previous result"),
@@ -353,8 +356,8 @@ namespace TDPdf
 
         /// <summary>
         /// #153: the board below is a fixed ANSI picture, which is fine for letters (positional by
-        /// nature) but wrong for the two punctuation caps TDPdf actually binds — on a German
-        /// keyboard the key we treat as "=" is lettered "+". Only those two are re-lettered from
+        /// nature) but wrong for the three punctuation caps TDPdf actually binds — on a German
+        /// keyboard the key we treat as "=" is lettered "+". Only those three are re-lettered from
         /// the live layout; re-drawing the whole board per layout (QWERTZ / AZERTY key order, the
         /// extra ISO key) is a much bigger job and is deliberately not attempted.
         /// </summary>
@@ -362,6 +365,7 @@ namespace TDPdf
         {
             "Equals" => CharCap(Key.OemPlus, fallback),
             "Minus" => CharCap(Key.OemMinus, fallback),
+            "Comma" => CharCap(Key.OemComma, fallback),
             _ => fallback,
         };
 
@@ -499,6 +503,7 @@ namespace TDPdf
         {
             base.OnPreviewKeyUp(e);
             KbSyncLayerFromModifiers();
+            OnShiftDuringLineDrag(e);
         }
     }
 }

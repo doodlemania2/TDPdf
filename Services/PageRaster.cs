@@ -95,13 +95,29 @@ namespace TDPdf.Services
                 h = pageReader.GetPageHeight();
                 bgra = pageReader.GetImage();
             }
+            // Before the colour conversion, which reads the colour bytes as they are.
+            if (IsUsable(bgra, w, h)) OpaquePixels.FlattenOnWhite(bgra!);
             if (colorTransform is { IsIdentity: false } && IsUsable(bgra, w, h))
             {
                 // A failed conversion must not lose the page: it prints as plain sRGB, as if the
                 // section were on Driver default.
                 try { colorTransform.ApplyBgra(bgra!, w, h); } catch { }
             }
-            return ToFrozenBitmap(bgra, w, h, box.Dpi, box.Dpi);
+            return ToOpaqueBitmap(bgra, w, h, box.Dpi);
+        }
+
+        /// <summary>
+        /// Wraps an already flattened page in a frozen bitmap that has no alpha channel, for printing
+        /// (see <see cref="OpaquePixels"/>). The buffer is repacked, so the caller must be done with it.
+        /// </summary>
+        public static BitmapSource? ToOpaqueBitmap(byte[]? bgra, int width, int height, double dpi)
+        {
+            if (!IsUsable(bgra, width, height)) return null;
+            OpaquePixels.PackBgr24(bgra!);
+            var bitmap = new WriteableBitmap(width, height, dpi, dpi, PixelFormats.Bgr24, null);
+            bitmap.WritePixels(new Int32Rect(0, 0, width, height), bgra!, width * 3, 0);
+            bitmap.Freeze();
+            return bitmap;
         }
     }
 }

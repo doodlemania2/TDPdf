@@ -264,7 +264,7 @@ namespace TDPdf
             var kind = BookKinds.Of(inPath);
             if (kind == BookKind.None) { con.WriteLine("Not a book TDPdf converts (.epub, .djvu, .djv): " + inPath); return 2; }
             if (!File.Exists(inPath)) { con.WriteLine($"Input not found: {inPath}"); return 2; }
-            if (string.Equals(inPath, outPath, StringComparison.OrdinalIgnoreCase)) { con.WriteLine("The output must be a different file from the book."); return 2; }
+            if (OutputGuard.Refuse(con, [inPath], [outPath])) return 2;
             if (!outPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) { con.WriteLine("The output file name must end in .pdf"); return 2; }
 
             options.TryGetValue("--paper", out var paperRaw);

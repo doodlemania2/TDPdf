@@ -152,7 +152,7 @@ namespace TDPdf.Services
         {
             var result = new EditResult();
             string dir = Path.GetDirectoryName(destPath) ?? Path.GetTempPath();
-            string staged = Path.Combine(dir, $"tdpdf_pictureedit_{Guid.NewGuid():N}.pdf");
+            string staged = TempFilePolicy.NewPath("pictureedit", dir);
             try
             {
                 var before = List(srcPath, pic.PageIndex).Where(p => !p.InForm).ToList();
@@ -171,7 +171,7 @@ namespace TDPdf.Services
                 // use of the same image keeps it).
                 if (op != PdfiumInterop.PictureOp.SetMatrix)
                 {
-                    string pruned = Path.Combine(dir, $"tdpdf_picturepruned_{Guid.NewGuid():N}.pdf");
+                    string pruned = TempFilePolicy.NewPath("picturepruned", dir);
                     try
                     {
                         var rects = new Dictionary<int, IReadOnlyList<PdfiumInterop.PdfRect>>
